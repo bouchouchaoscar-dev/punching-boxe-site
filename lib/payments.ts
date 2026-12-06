@@ -376,13 +376,23 @@ export async function recalculerEtatPaiement(adherentId: string, supabaseArg?: S
   }
   // Engage figé une seule fois quand les espèces sont soldées (comme aujourd'hui).
   const especesDevientEngage = especesSolde && !adherent.engage_at;
+  // [025] Dossier CARTE engagé dès qu'un euro est reçu (carte OU espèces) : un
+  // dossier soldé en espèces sans échéance carte payée doit quand même être engagé.
+  const carteDevientEngage = !estEspeces && hasEcheances && !bascule && !adherent.engage_at && (echeancesPayees >= 1 || cashCotisationEuros > 0);
+
+  // [025] Nombre d'échéances RÉEL du plan carte (payées + restantes, hors annulées/
+  // remboursées) : après une réduction (ex. 4 → 2), l'en-tête « Carte, N fois » et le
+  // compteur « X/N » suivent. On ne touche jamais un dossier annulé (plan historique).
+  const nbReelCarte = rows.filter((r) => r.numero_echeance != null && r.statut !== "annule" && r.statut !== "rembourse").length;
+  const majNbEcheances = hasEcheances && !adherent.annule_at && nbReelCarte >= 1 && nbReelCarte !== (adherent.nb_echeances || 0);
 
   await supabase
     .from("adherents")
     .update({
       echeances_payees: echeancesPayees,
       prochaine_echeance: prochaine,
-      ...(devientEngage || especesDevientEngage ? { engage_at: new Date().toISOString() } : {}),
+      ...(devientEngage || especesDevientEngage || carteDevientEngage ? { engage_at: new Date().toISOString() } : {}),
+      ...(majNbEcheances ? { nb_echeances: nbReelCarte } : {}),
       ...(bascule ? { mode_paiement: modeCarte } : {}),
       ...(doubleEncaissement ? { paiement_a_verifier: true } : {}),
       // Statut carte/fractionné DÉRIVÉ des échéances (hors espèces et hors anomalie
@@ -940,7 +950,7 @@ export async function etatEcheancierCarte(
   supabase: SupabaseClient,
   adherentId: string,
 ): Promise<
-  | { ok: true; adherent: { id: string; prenom: string; nom: string; email: string | null; date_naissance: string | null; montant_total: number; nb_echeances: number; mode_paiement: string; annule_at: string | null }; restantes: EcheanceRestante[]; resteDuCents: number; enVol: number; cardPaidCents: number; cashCents: number }
+  | { ok: true; adherent: { id: string; prenom: string; nom: string; email: string | null; date_naissance: string | null; montant_total: number; nb_echeances: number; mode_paiement: string; annule_at: string | null }; restantes: EcheanceRestante[]; resteDuCents: number; enVol: number; cardPaidCents: number; cashCents: number; maxNumeroCarte: number }
   | { ok: false; status: number; error: string }
 > {
   const a = exigerData(
@@ -976,7 +986,10 @@ export async function etatEcheancierCarte(
   // prochain passage (mode « répartir » reconstruit sur ce reste).
   const totalCents = eurosToCents(Number((a as { montant_total?: number }).montant_total || 0));
   const resteDuCents = Math.max(0, totalCents - cardPaidCents - cashCents);
-  return { ok: true, adherent: a as never, restantes, resteDuCents, enVol, cardPaidCents, cashCents };
+  // Max numéro sur TOUTES les échéances (payées incluses) → numérotation sûre des
+  // ajouts en mode « Personnaliser » (jamais de doublon de numéro, même sans unique).
+  const maxNumeroCarte = Math.max(0, ...(all ?? []).map((r) => Number(r.numero_echeance || 0)));
+  return { ok: true, adherent: a as never, restantes, resteDuCents, enVol, cardPaidCents, cashCents, maxNumeroCarte };
 }
 
 // Inspecte et neutralise les PaymentIntents des échéances en ÉCHEC avant réécriture
@@ -1047,7 +1060,7 @@ export async function modifierEcheancier(
 > {
   const etat = await etatEcheancierCarte(supabase, p.adherentId);
   if (!etat.ok) return etat;
-  const { adherent, restantes, resteDuCents, enVol } = etat;
+  const { adherent, restantes, resteDuCents, enVol, maxNumeroCarte } = etat;
 
   // Éligibilité : dossier carte (échéances numérotées), non annulé, au moins une
   // échéance modifiable, et AUCUN prélèvement en cours.
@@ -1088,7 +1101,7 @@ export async function modifierEcheancier(
     const saisie = (p.personnalise ?? []).map((l, i) => ({ id: null as string | null, numero: i + 1, montantCents: Math.round(l.montantCents), date: l.date }));
     const v = validerPersonnalise(saisie, newTotalCents, MIN_ECHEANCE_CENTS, p.demainISO);
     if (!v.ok) return { ok: false, status: 400, error: v.error };
-    const maxNumero = Math.max(0, ...restantes.map((e) => e.numero));
+    const maxNumero = maxNumeroCarte; // sur TOUTES les échéances (payées incluses)
     saisie.forEach((l, i) => {
       if (i < modifiables.length) updates.push({ id: modifiables[i].id, numero: modifiables[i].numero, montantCents: l.montantCents, date: l.date });
       else inserts.push({ numero: maxNumero + (i - modifiables.length) + 1, montantCents: l.montantCents, date: l.date });

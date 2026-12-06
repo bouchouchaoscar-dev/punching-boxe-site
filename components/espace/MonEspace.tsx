@@ -544,9 +544,15 @@ export function MonEspace() {
                         <Line
                           label="Mode de paiement"
                           value={
-                            a.mode_paiement
-                              ? (MODE_LABEL[a.mode_paiement] ?? a.mode_paiement)
-                              : "À choisir au paiement"
+                            // [025] N-agnostique : « Carte — N fois » dérivé de
+                            // nb_echeances (mis à jour après une réduction).
+                            a.mode_paiement === "especes"
+                              ? MODE_LABEL.especes
+                              : (a.nb_echeances ?? 1) > 1
+                                ? `Carte — ${a.nb_echeances} fois`
+                                : a.mode_paiement
+                                  ? (MODE_LABEL[a.mode_paiement] ?? a.mode_paiement)
+                                  : "À choisir au paiement"
                           }
                         />
                         <div className="flex items-center justify-between gap-3">

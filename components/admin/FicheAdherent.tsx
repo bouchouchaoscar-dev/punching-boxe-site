@@ -1495,7 +1495,12 @@ function PaiementsCard({
   const encaisse = r2(paye - rembourse);
   const echec = adherent.statut_paiement === "echec_paiement";
   const echeances = paiements.filter((p) => p.numero_echeance != null);
-  const supplements = paiements.filter((p) => p.numero_echeance == null);
+  // [025] Un versement ESPÈCES de la cotisation (numéro null, sans carte, payé,
+  // non rattaché à un supplément) n'est PAS une adhésion : on l'exclut de l'agrégat
+  // « adhésion incluse dans la n°1 » (il est déjà compté dans Payé/Encaissé).
+  const estVersementCotisationEspeces = (p: Paiement) =>
+    p.numero_echeance == null && !p.stripe_payment_intent_id && p.statut === "paye" && (p.changement_id ?? null) === null;
+  const supplements = paiements.filter((p) => p.numero_echeance == null && !estVersementCotisationEspeces(p));
   // ANCIENS dossiers (adhésion débitée à part, ligne numero=null) : on agrège ce
   // supplément sur la n°1 pour l'affichage (montants en base inchangés).
   const supplementImmediat = supplements.reduce(
@@ -1514,10 +1519,15 @@ function PaiementsCard({
           Paiements
         </h3>
         <span className="text-sm font-semibold text-smoke">
-          {adherent.mode_paiement
-            ? (MODE_LABEL[adherent.mode_paiement] ?? adherent.mode_paiement)
-            : "—"}
-          {adherent.nb_echeances > 1 ? ` · ${adherent.nb_echeances} échéances` : ""}
+          {/* [025] En-tête N-agnostique : « Carte — N fois » dérivé de nb_echeances
+              (mis à jour après une réduction), jamais figé sur le code mode. */}
+          {adherent.mode_paiement === "especes"
+            ? "Espèces"
+            : adherent.nb_echeances > 1
+              ? `Carte — ${adherent.nb_echeances} fois`
+              : adherent.mode_paiement
+                ? (MODE_LABEL[adherent.mode_paiement] ?? adherent.mode_paiement)
+                : "—"}
         </span>
       </div>
 

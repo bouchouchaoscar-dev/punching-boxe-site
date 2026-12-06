@@ -2,6 +2,8 @@
 // atomique (répartir/réduire/personnaliser), sécurité PI des échecs, idempotence,
 // suppression du versement, cohérence recalcul. Faux Supabase (avec rpc) en mémoire.
 // Exécuter : npx tsx scripts/test-modifier-echeancier.mts
+import { readFileSync } from "node:fs";
+
 let ok = 0, ko = 0;
 const check = (l: string, c: boolean, g?: unknown) => {
   if (c) { ok++; console.log(`  ✓ ${l}`); }
@@ -241,6 +243,36 @@ console.log("\n== Suppression du versement espèces : l'écart redevient dû =="
   // (50 €) redevient dû (recalcul : carte 0 + espèces 0 < 100 → en_attente).
   check("échéancier conservé (2 × 25 €)", db._t.paiements.filter((x) => x.numero_echeance != null && x.statut === "en_attente").length === 2);
   check("dossier repasse en_attente (non soldé)", db._t.adherents[0].statut_paiement === "en_attente", db._t.adherents[0].statut_paiement);
+}
+
+console.log("\n== Réduction 4 → 2 : nb_echeances et engagement recalculés ==");
+{
+  const q = () => [1, 2, 3, 4].map((n) => ech({ id: "q" + n, numero_echeance: n, montant: 25, date_prevue: `2027-0${n}-05` }));
+  const db = fakeDb({ adherents: [adh({ nb_echeances: 4, montant_total: 100 })], changements_formule: [], paiements: q(), decalages_echeances: [] });
+  const r = await run(db, { montantEspecesEuros: 0, mode: "reduire", kGardees: 2 }); // pas d'espèces, juste réduire
+  check("ok", r.ok === true, r);
+  const enAttente = db._t.paiements.filter((x) => x.numero_echeance != null && x.statut === "en_attente");
+  check("2 échéances conservées à 50 €", enAttente.length === 2 && enAttente.every((x) => Number(x.montant) === 50), enAttente.map((x) => x.montant));
+  check("2 échéances annulées", db._t.paiements.filter((x) => x.statut === "annule").length === 2);
+  check("nb_echeances recalculé 4 → 2 (en-tête/compteur justes)", db._t.adherents[0].nb_echeances === 2, db._t.adherents[0].nb_echeances);
+}
+
+console.log("\n== Dossier carte soldé en espèces : engagé + statut paye ==");
+{
+  const db = fakeDb({ adherents: [adh({ engage_at: null })], changements_formule: [], paiements: deux(), decalages_echeances: [] });
+  await run(db, { montantEspecesEuros: 100, mode: "repartir" });
+  check("engage_at posé (argent reçu)", db._t.adherents[0].engage_at != null);
+  check("echeances_payees inchangé (espèces ≠ échéance carte)", db._t.adherents[0].echeances_payees === 0, db._t.adherents[0].echeances_payees);
+}
+
+console.log("\n== Non-confusion espèces / adhésion (garde statique FicheAdherent) ==");
+{
+  const src = readFileSync("components/admin/FicheAdherent.tsx", "utf8");
+  check("supplementImmediat exclut les versements espèces de cotisation", src.includes("estVersementCotisationEspeces") && /!estVersementCotisationEspeces\(p\)/.test(src));
+  check("en-tête « Carte — N fois » dérivé de nb_echeances", src.includes("Carte — ${adherent.nb_echeances} fois"));
+  const fac = readFileSync("lib/pdf/facture-gen.tsx", "utf8");
+  check("facture : « et espèces » pour un dossier mixte", fac.includes('et espèces'));
+  check("facture : réglé inclut les espèces (non soldé)", fac.includes("cashCotisationEuros"));
 }
 
 console.log(`\nRésultat : ${ok} OK / ${ko} KO`);

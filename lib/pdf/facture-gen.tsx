@@ -85,6 +85,23 @@ export async function construireFacturePdf(
       date: p.date_prevue ?? null,
     }));
 
+  // [025] Versements ESPÈCES de la COTISATION (numéro null, sans carte, payés,
+  // changement_id null) : un fractionné carte peut être réglé en partie en espèces.
+  const cashFull = await supabase
+    .from("paiements")
+    .select("montant, date_paiement, changement_id")
+    .eq("adherent_id", adherentId)
+    .is("numero_echeance", null)
+    .is("stripe_payment_intent_id", null)
+    .eq("statut", "paye")
+    .order("date_paiement", { ascending: false });
+  const cashRows = (cashFull.error
+    ? ((await supabase.from("paiements").select("montant, date_paiement").eq("adherent_id", adherentId).is("numero_echeance", null).is("stripe_payment_intent_id", null).eq("statut", "paye").order("date_paiement", { ascending: false })).data ?? []).map((r) => ({ ...r, changement_id: null }))
+    : (cashFull.data ?? [])) as Record<string, unknown>[];
+  const cashCotisation = cashRows.filter((r) => ((r.changement_id as string | null) ?? null) === null);
+  const cashCotisationEuros = Math.round(cashCotisation.reduce((s, r) => s + Number(r.montant || 0), 0) * 100) / 100;
+  const aDesEspeces = cashCotisation.length > 0;
+
   // « Soldé » = état RÉEL des échéances (pas le seul statut_paiement, qui peut
   // être faussé sur certains fractionnés) :
   //   - comptant CARTE (1x) → soldé UNIQUEMENT si l'encaissement réel est reflété
@@ -102,8 +119,9 @@ export async function construireFacturePdf(
     ? (a.echeances_payees ?? 0) >= nbEch || estPaiementSolde(a)
     : estPaiementSolde(a) && !paiementIncoherent(a);
 
-  // Disponibilité : soldé OU au moins une échéance réellement encaissée.
-  if (!solde && echeancesReglees.length === 0) {
+  // Disponibilité : soldé OU au moins une échéance réellement encaissée OU un
+  // versement espèces encaissé (dossier mixte réglé en partie en espèces).
+  if (!solde && echeancesReglees.length === 0 && cashCotisationEuros === 0) {
     return {
       ok: false,
       status: 403,
@@ -118,8 +136,9 @@ export async function construireFacturePdf(
   const cotisation = Math.round((montantTotal - adhesion) * 100) / 100;
   let regleAJour = solde
     ? montantTotal
-    : Math.round(
-        echeancesReglees.reduce((sum, e) => sum + e.montant, 0) * 100,
+    : // Non soldé : échéances carte réglées + espèces de la cotisation (mixte).
+      Math.round(
+        (echeancesReglees.reduce((sum, e) => sum + e.montant, 0) + cashCotisationEuros) * 100,
       ) / 100;
 
   // [018] Suppléments « changement de formule » : lignes distinctes + inclusion
@@ -170,25 +189,11 @@ export async function construireFacturePdf(
     /* table 018 absente → pas de supplément (rien ne casse) */
   }
 
-  // [025] Versements ESPÈCES de la COTISATION (numéro null, sans carte, payés,
-  // changement_id null) : un fractionné carte peut être réglé en partie en espèces.
-  const cashFull = await supabase
-    .from("paiements")
-    .select("date_paiement, changement_id")
-    .eq("adherent_id", adherentId)
-    .is("numero_echeance", null)
-    .is("stripe_payment_intent_id", null)
-    .eq("statut", "paye")
-    .order("date_paiement", { ascending: false });
-  const cashRows = (cashFull.error
-    ? ((await supabase.from("paiements").select("date_paiement").eq("adherent_id", adherentId).is("numero_echeance", null).is("stripe_payment_intent_id", null).eq("statut", "paye").order("date_paiement", { ascending: false })).data ?? []).map((r) => ({ ...r, changement_id: null }))
-    : (cashFull.data ?? [])) as Record<string, unknown>[];
-  const cashCotisation = cashRows.filter((r) => ((r.changement_id as string | null) ?? null) === null);
-  const aDesEspeces = cashCotisation.length > 0;
-
   // Libellé lisible du mode de règlement (jamais la valeur brute "stripe_3x").
+  // [025] N-agnostique : le nombre vient de nb_echeances (mis à jour après une
+  // réduction), et on suffixe « et espèces » pour un fractionné réglé en mixte.
   const nbEchLabel = a.nb_echeances || 1;
-  const estCarteN = a.mode_paiement === "stripe_2x" || a.mode_paiement === "stripe_3x" || a.mode_paiement === "stripe_4x";
+  const estCarteN = a.mode_paiement !== "especes" && a.mode_paiement !== "stripe_1x" && !!a.mode_paiement && nbEchLabel > 1;
   const modePaiement =
     a.mode_paiement === "especes"
       ? "Espèces"
@@ -196,7 +201,9 @@ export async function construireFacturePdf(
         ? "Carte bancaire"
         : estCarteN
           ? `Carte bancaire — paiement en ${nbEchLabel} fois${aDesEspeces ? " et espèces" : ""}`
-          : "Non précisé";
+          : a.mode_paiement
+            ? "Carte bancaire"
+            : "Non précisé";
 
   // Date d'ENCAISSEMENT RÉEL (jamais la date d'inscription) :
   //  - espèces → [020] date du DERNIER versement encaissé (encaissement possible en

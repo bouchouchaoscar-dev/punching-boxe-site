@@ -147,4 +147,8 @@ export interface Paiement {
   date_prevue: string | null;
   date_paiement: string | null;
   created_at: string;
+  // [020] Versement espèces : note interne + rattachement au supplément d'un
+  // changement de formule (null = cotisation).
+  note?: string | null;
+  changement_id?: string | null;
 }
