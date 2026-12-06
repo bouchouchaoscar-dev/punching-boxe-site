@@ -25,6 +25,14 @@ import {
   type PackageType,
 } from "@/lib/pricing";
 import { formaterPrenom, formaterNom } from "@/lib/noms";
+import {
+  construireChampsParAdherent,
+  correspondRecherche,
+  champsNomPrenom,
+  indiceAffichable,
+  texteIndice,
+  type IndiceRecherche,
+} from "@/lib/recherche-adherent";
 import type { Adherent } from "@/lib/types";
 
 type Couleur = "vert" | "orange" | "rouge";
@@ -46,6 +54,7 @@ type TrombiItem = {
   statutLabel: string;
   photo: string | null; // admin: URL ; coach: data-URI
   initiales: string;
+  indice?: IndiceRecherche | null; // pourquoi la ligne remonte (adresse/email, admin only)
 };
 
 // Payload du endpoint coach (données publiques uniquement).
@@ -172,21 +181,34 @@ export function Trombinoscope() {
 
   const loading = isCoach ? coachLoading : adminLoading;
 
-  // Filtrage multi-critères, réactif (côté client) — identique admin/coach.
-  const filtres = useMemo(
-    () =>
-      actifs.filter((a) => {
-        if (type !== "all" && a.type !== type) return false;
-        if (formule !== "all" && a.formuleCode !== formule) return false;
-        if (!matchStatutFiltre(a.statutCode as TrombiStatutCode, statut)) return false;
-        if (q.trim()) {
-          const s = `${a.prenom} ${a.nom}`.toLowerCase();
-          if (!s.includes(q.trim().toLowerCase())) return false;
-        }
-        return true;
-      }),
-    [actifs, type, formule, statut, q],
+  // Champs de recherche étendus (nom, adresse, emails) — ADMIN uniquement, depuis
+  // la liste déjà chargée. En COACH : jamais construits (les données coach ne
+  // contiennent ni adresse ni email) → la recherche reste limitée au nom/prénom.
+  const champsMap = useMemo(
+    () => (isCoach ? null : construireChampsParAdherent(adherents)),
+    [isCoach, adherents],
   );
+
+  // Filtrage multi-critères, réactif (côté client). La recherche texte passe par
+  // la SOURCE UNIQUE correspondRecherche ; l'indice (adresse/email) n'existe que
+  // côté admin (champs étendus), jamais côté coach.
+  const filtres = useMemo(() => {
+    const out: TrombiItem[] = [];
+    for (const a of actifs) {
+      if (type !== "all" && a.type !== type) continue;
+      if (formule !== "all" && a.formuleCode !== formule) continue;
+      if (!matchStatutFiltre(a.statutCode as TrombiStatutCode, statut)) continue;
+      let indice: IndiceRecherche | null = null;
+      if (q.trim()) {
+        const champs = isCoach ? champsNomPrenom(a.prenom, a.nom) : champsMap?.get(a.key) ?? champsNomPrenom(a.prenom, a.nom);
+        const res = correspondRecherche(q, champs);
+        if (!res.ok) continue;
+        indice = res.indice;
+      }
+      out.push({ ...a, indice });
+    }
+    return out;
+  }, [actifs, type, formule, statut, q, isCoach, champsMap]);
 
   async function exportPdf() {
     setExporting(true);
@@ -270,7 +292,7 @@ export function Trombinoscope() {
         className="mt-5"
         q={q}
         onQ={setQ}
-        placeholder="Rechercher un nom…"
+        placeholder={isCoach ? "Rechercher un nom…" : "Nom, prénom, adresse ou email"}
         activeCount={filtresActifs}
         onReset={() => {
           setType("all");
@@ -339,6 +361,11 @@ export function Trombinoscope() {
                   <p className="mt-0.5 truncate text-xs text-smoke">
                     {a.formule}
                   </p>
+                  {indiceAffichable(a.indice ?? null) && (
+                    <p className="mt-0.5 truncate text-xs text-orange" title={texteIndice(a.indice!)}>
+                      {texteIndice(a.indice!)}
+                    </p>
+                  )}
                   <div className="mt-1.5 flex items-center gap-1.5">
                     <span
                       className={`h-2.5 w-2.5 shrink-0 rounded-full ${DOT_BG[a.statutCouleur]}`}

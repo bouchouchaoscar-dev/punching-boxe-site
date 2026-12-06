@@ -25,6 +25,13 @@ import {
 import { OPTION_SUPPLEMENTAIRE } from "@/lib/constants";
 import { evaluerDossier } from "@/lib/dossier";
 import { formatTelephone } from "@/lib/telephone";
+import {
+  construireChampsParAdherent,
+  correspondRecherche,
+  indiceAffichable,
+  texteIndice,
+  type IndiceRecherche,
+} from "@/lib/recherche-adherent";
 import type { Adherent } from "@/lib/types";
 
 export function AdherentsTable() {
@@ -90,12 +97,16 @@ export function AdherentsTable() {
       .catch(() => {});
   }, []);
 
-  const filtered = useMemo(() => {
-    return adherents.filter((a) => {
-      const matchQ =
-        !q ||
-        `${a.prenom} ${a.nom}`.toLowerCase().includes(q.toLowerCase()) ||
-        a.email.toLowerCase().includes(q.toLowerCase());
+  // Champs de recherche étendus (nom, adresse, emails adhérent/parent/foyer) —
+  // SOURCE UNIQUE partagée avec le Trombinoscope. Admin uniquement (cette liste
+  // n'est jamais chargée pour un coach : /api/adherents est fail-closed).
+  const champsMap = useMemo(() => construireChampsParAdherent(adherents), [adherents]);
+
+  const { filtered, indices } = useMemo(() => {
+    const indices = new Map<string, IndiceRecherche | null>();
+    const filtered = adherents.filter((a) => {
+      const { ok, indice } = correspondRecherche(q, champsMap.get(a.id) ?? []);
+      if (!ok) return false;
       const matchType = type === "all" || a.type_adherent === type;
       // Filtre statut harmonisé : même granularité que le trombi (via statutTrombi).
       const matchStatut = matchStatutFiltre(statutTrombi(a).code, statut);
@@ -105,9 +116,12 @@ export function AdherentsTable() {
         formuleCle(a.package, a.option_prepa_physique) === formule;
       // Emails invalides / vides (liste intelligente pour correction).
       const matchEmail = emailFiltre === "all" || !estEmailValide(a.email);
-      return matchQ && matchType && matchStatut && matchFormule && matchEmail;
+      if (!(matchType && matchStatut && matchFormule && matchEmail)) return false;
+      indices.set(a.id, indice);
+      return true;
     });
-  }, [adherents, q, type, statut, formule, emailFiltre]);
+    return { filtered, indices };
+  }, [adherents, q, type, statut, formule, emailFiltre, champsMap]);
 
   // [P1] Le clic n'encaisse plus en un geste : il ouvre une modale (Tout encaisser /
   // Encaisser une partie), via le composant partagé et la même route admin.
@@ -229,7 +243,7 @@ export function AdherentsTable() {
         className="mt-6"
         q={q}
         onQ={setQ}
-        placeholder="Rechercher un nom, email…"
+        placeholder="Nom, prénom, adresse ou email"
         activeCount={filtresActifs}
         onReset={() => {
           setType("all");
@@ -292,6 +306,7 @@ export function AdherentsTable() {
                 <Row
                   key={a.id}
                   a={a}
+                  indice={indices.get(a.id) ?? null}
                   encaisse={encaisseMap[a.id] ?? 0}
                   paidEcheances={paidEcheancesMap[a.id] ?? 0}
                   onConfirm={() => setEspecesModal(a)}
@@ -308,6 +323,7 @@ export function AdherentsTable() {
                 <MobileCard
                   key={a.id}
                   a={a}
+                  indice={indices.get(a.id) ?? null}
                   paidEcheances={paidEcheancesMap[a.id] ?? 0}
                 />
               ))}
@@ -329,11 +345,13 @@ export function AdherentsTable() {
 
 function Row({
   a,
+  indice,
   encaisse,
   paidEcheances,
   onConfirm,
 }: {
   a: Adherent;
+  indice: IndiceRecherche | null;
   encaisse: number;
   paidEcheances: number;
   onConfirm: () => void;
@@ -363,6 +381,9 @@ function Row({
               )}
             </span>
             <span className="block truncate text-xs text-smoke">{a.email}</span>
+            {indiceAffichable(indice) && (
+              <span className="block truncate text-xs text-orange" title={texteIndice(indice!)}>{texteIndice(indice!)}</span>
+            )}
           </span>
         </Link>
       </td>
@@ -422,9 +443,11 @@ function isNewAdherent(a: Adherent): boolean {
 // statut que le tableau (PaiementStatut + evaluerDossier), zéro divergence.
 function MobileCard({
   a,
+  indice,
   paidEcheances,
 }: {
   a: Adherent;
+  indice: IndiceRecherche | null;
   paidEcheances: number;
 }) {
   const isNew = isNewAdherent(a);
@@ -455,6 +478,9 @@ function MobileCard({
               )}
             </div>
             <p className="truncate text-xs text-smoke">{a.email}</p>
+            {indiceAffichable(indice) && (
+              <p className="truncate text-xs text-orange">{texteIndice(indice!)}</p>
+            )}
           </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
