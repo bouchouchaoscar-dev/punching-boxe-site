@@ -15,8 +15,13 @@ import { estMineur, type FormuleCle } from "./pricing";
 import { cleVersDossier, labelFormuleCle, calculerSupplementStatut, changementActivable, diffDisciplines, phrasesChangementDisciplines } from "./changement-formule";
 import { totalEncaisseEspeces, resteDuEspeces, versementValide, type VersementRow } from "./encaissement";
 import { decalerDateMois, echeanceDecalable, validerNouvellesDates } from "./decalage-echeances";
-import { sendDecalageEcheances } from "./email";
+import { modeRepartir, modeReduire, validerPersonnalise, maxEcheances, type LigneEcheancier } from "./echeancier-mixte";
+import { CONFIG_CLUB } from "./config-club";
+import { sendDecalageEcheances, sendEncaissementEcheancier } from "./email";
 import type { Adherent, Paiement } from "./types";
+
+// [025] Montant minimum d'une échéance carte (contrainte Stripe), paramétrable.
+const MIN_ECHEANCE_CENTS = CONFIG_CLUB.paiement?.montantMinEcheanceCents ?? 50;
 
 const round2money = (n: number) => Math.round(n * 100) / 100;
 
@@ -307,16 +312,30 @@ export async function recalculerEtatPaiement(adherentId: string, supabaseArg?: S
   const echeancesPayees = rows.filter(
     (r) => r.numero_echeance != null && r.statut === "paye",
   ).length;
+  // Prochaine échéance = la plus proche encore À PRÉLEVER (jamais une ligne annulée
+  // ou remboursée : sinon un échéancier soldé en espèces afficherait une date morte).
   const prochaine =
     rows
       .filter(
         (r) =>
-          r.numero_echeance != null && r.statut !== "paye" && r.date_prevue,
+          r.numero_echeance != null &&
+          ["en_attente", "en_cours", "echec"].includes(r.statut as string) &&
+          r.date_prevue,
       )
       .map((r) => r.date_prevue as string)
       .sort()[0] ?? null;
 
-  const complet = echeancesPayees >= (adherent.nb_echeances || 1);
+  // [025] Dossier MIXTE (carte + espèces) : une partie du reste peut être réglée en
+  // espèces (lignes cash, numéro null), ce qui réduit/éteint l'échéancier carte. Le
+  // « soldé » tient compte de (carte encaissée + espèces de la cotisation).
+  const cashRowsAll = await lignesEspeces(supabase, adherentId);
+  const cashCotisationEuros = totalEncaisseEspeces(cashRowsAll, { changementId: null });
+  const cartePayeEuros = rows.filter((r) => r.numero_echeance != null && r.statut === "paye").reduce((s, r) => s + Number(r.montant || 0), 0);
+  const totalEuros = Number(adherent.montant_total || 0);
+  const completCarte =
+    echeancesPayees >= (adherent.nb_echeances || 1) ||
+    (totalEuros > 0 && Math.round((cartePayeEuros + cashCotisationEuros) * 100) >= Math.round(totalEuros * 100));
+  const complet = completCarte;
   // [BUG échec figé] Le statut d'échec est DÉRIVÉ des lignes réelles, jamais d'un
   // drapeau qui survit à la régularisation : 'echec_paiement' SI ET SEULEMENT SI au
   // moins une échéance est réellement en statut 'echec'. Ne concerne que les
@@ -349,9 +368,8 @@ export async function recalculerEtatPaiement(adherentId: string, supabaseArg?: S
   let especesSolde = false;
   let especesPartielEnAttente = false;
   if (estEspeces) {
-    const cashRows = await lignesEspeces(supabase, adherentId);
-    const cotisationEncaisse = totalEncaisseEspeces(cashRows, { changementId: null });
-    const total = Number(adherent.montant_total || 0);
+    const cotisationEncaisse = cashCotisationEuros; // déjà calculé (lignes cash)
+    const total = totalEuros;
     especesSolde = total > 0 && Math.round(cotisationEncaisse * 100) >= Math.round(total * 100);
     // Revert (ex. suppression d'un versement) : était confirmé mais ne couvre plus.
     especesPartielEnAttente = !especesSolde && adherent.statut_paiement === "confirme_especes";
@@ -904,6 +922,246 @@ export async function decalerEcheances(
   }
 
   return { ok: true, deplacees, refusees, aVerifier, calendrier };
+}
+
+// ============================================================================
+// [025] MODIFIER L'ÉCHÉANCIER : encaissement espèces sur un dossier carte + recalcul
+// atomique de l'échéancier restant (modes répartir / réduire / personnaliser).
+// ============================================================================
+const eurosToCents = (e: number) => Math.round(Number(e || 0) * 100);
+const centsToEuros = (c: number) => Math.round(c) / 100;
+
+type EcheanceRestante = {
+  id: string; numero: number; montantCents: number; date: string; statut: string; pid: string | null; modifiable: boolean;
+};
+
+/** État de l'échéancier CARTE d'un dossier (reste dû, échéances restantes, en vol). */
+export async function etatEcheancierCarte(
+  supabase: SupabaseClient,
+  adherentId: string,
+): Promise<
+  | { ok: true; adherent: { id: string; prenom: string; nom: string; email: string | null; date_naissance: string | null; montant_total: number; nb_echeances: number; mode_paiement: string; annule_at: string | null }; restantes: EcheanceRestante[]; resteDuCents: number; enVol: number; cardPaidCents: number; cashCents: number }
+  | { ok: false; status: number; error: string }
+> {
+  const a = exigerData(
+    await supabase.from("adherents").select("id, prenom, nom, email, date_naissance, montant_total, nb_echeances, mode_paiement, annule_at").eq("id", adherentId).maybeSingle(),
+    "échéancier: lecture adhérent",
+  );
+  if (!a) return { ok: false, status: 404, error: "Dossier introuvable." };
+
+  const rows = await lignesEspeces(supabase, adherentId); // id, montant, statut, numero, pid, changement_id
+  const all = exigerData(
+    await supabase.from("paiements").select("id, montant, statut, numero_echeance, date_prevue, stripe_payment_intent_id").eq("adherent_id", adherentId).not("numero_echeance", "is", null),
+    "échéancier: lecture échéances",
+  );
+  const cardPaidCents = (all ?? []).filter((r) => r.statut === "paye").reduce((s, r) => s + eurosToCents(Number(r.montant || 0)), 0);
+  const cashCents = eurosToCents(totalEncaisseEspeces(rows, { changementId: null }));
+
+  const restantesRows = (all ?? [])
+    .filter((r) => ["en_attente", "echec", "en_cours"].includes(r.statut as string))
+    .sort((x, y) => (x.numero_echeance as number) - (y.numero_echeance as number));
+  const restantes: EcheanceRestante[] = restantesRows.map((r) => ({
+    id: r.id as string,
+    numero: r.numero_echeance as number,
+    montantCents: eurosToCents(Number(r.montant || 0)),
+    date: r.date_prevue as string,
+    statut: r.statut as string,
+    pid: (r.stripe_payment_intent_id as string | null) ?? null,
+    modifiable: echeanceDecalable(r as Parameters<typeof echeanceDecalable>[0]),
+  }));
+  const enVol = restantes.filter((e) => !e.modifiable).length;
+  // Reste dû RÉEL = total du dossier − (carte encaissée + espèces de la cotisation).
+  // En état cohérent il égale la somme des échéances restantes ; après la suppression
+  // d'un versement espèces, l'écart « redevient dû » et l'échéancier se recompose au
+  // prochain passage (mode « répartir » reconstruit sur ce reste).
+  const totalCents = eurosToCents(Number((a as { montant_total?: number }).montant_total || 0));
+  const resteDuCents = Math.max(0, totalCents - cardPaidCents - cashCents);
+  return { ok: true, adherent: a as never, restantes, resteDuCents, enVol, cardPaidCents, cashCents };
+}
+
+// Inspecte et neutralise les PaymentIntents des échéances en ÉCHEC avant réécriture
+// (EXACTEMENT la sécurité du décalage) : succeeded/processing → « à vérifier » +
+// alerte (on ABANDONNE l'opération) ; sinon annulation Stripe ; fail-closed.
+async function neutraliserEchecs(
+  supabase: SupabaseClient,
+  stripe: ReturnType<typeof getStripe>,
+  adherent: { id: string; prenom: string; nom: string },
+  echecs: { pid: string; numero: number; montantCents: number }[],
+): Promise<{ ok: true } | { ok: false; status: number; error: string; aVerifier?: boolean }> {
+  for (const e of echecs) {
+    let pi: { status: string };
+    try {
+      pi = await stripe.paymentIntents.retrieve(e.pid);
+    } catch {
+      return { ok: false, status: 502, error: "Vérification du paiement impossible (Stripe). Réessayez." };
+    }
+    if (pi.status === "succeeded" || pi.status === "processing") {
+      await supabase.from("adherents").update({ paiement_a_verifier: true }).eq("id", adherent.id);
+      try {
+        await sendAdminAlertePaiement({
+          prenom: adherent.prenom, nom: adherent.nom, adherentId: adherent.id,
+          montant: centsToEuros(e.montantCents), paymentIntentId: e.pid,
+          issue: `Modification d'échéancier REFUSÉE : le prélèvement ${e.numero} a un paiement « ${pi.status} » sur Stripe. Dossier passé « à vérifier », aucune modification — arbitrage manuel requis.`,
+        });
+      } catch (err) { console.error("[ÉCHÉANCIER] alerte à vérifier échouée:", adherent.id, err); }
+      return { ok: false, status: 409, error: `Le prélèvement ${e.numero} a déjà abouti (ou est en cours) chez Stripe. Dossier passé « à vérifier » : arbitrage manuel requis.`, aVerifier: true };
+    }
+    try {
+      const canceled = await stripe.paymentIntents.cancel(e.pid);
+      if (canceled.status !== "canceled") return { ok: false, status: 502, error: "Annulation du paiement en échec impossible. Réessayez." };
+    } catch {
+      return { ok: false, status: 502, error: "Annulation du paiement en échec impossible (Stripe). Réessayez." };
+    }
+  }
+  return { ok: true };
+}
+
+export type ModifEcheancierParams = {
+  adherentId: string;
+  actionId: string;
+  montantEspecesEuros: number; // 0 = modification sans encaissement
+  note?: string | null;
+  motif?: string | null;
+  mode: "repartir" | "reduire" | "personnalise";
+  kGardees?: number; // mode 'reduire'
+  personnalise?: { montantCents: number; date: string }[]; // mode 'personnalise'
+  demainISO: string;
+};
+
+/**
+ * [025] Encaisse des espèces sur un dossier carte (ou modifie seulement) et
+ * recalcule l'échéancier restant. Le SERVEUR a le dernier mot : il relit l'état,
+ * refuse tout dépassement et toute échéance sous le minimum, neutralise les
+ * PaymentIntents en échec (sécurité du décalage), puis applique TOUT atomiquement
+ * via la fonction SQL modifier_echeancier (versement + échéancier = tout ou rien).
+ * Idempotent par actionId (= PK du journal). recalculerEtatPaiement reste le seul
+ * écrivain des statuts dérivés.
+ */
+export async function modifierEcheancier(
+  supabase: SupabaseClient,
+  p: ModifEcheancierParams,
+  stripeArg?: ReturnType<typeof getStripe>,
+): Promise<
+  | { ok: true; dejaTraite?: boolean; solde: boolean; calendrier: EcheanceCalendrier[]; resteCents: number; especesCents: number }
+  | { ok: false; status: number; error: string; aVerifier?: boolean; proposeReduire?: boolean; maxEcheances?: number }
+> {
+  const etat = await etatEcheancierCarte(supabase, p.adherentId);
+  if (!etat.ok) return etat;
+  const { adherent, restantes, resteDuCents, enVol } = etat;
+
+  // Éligibilité : dossier carte (échéances numérotées), non annulé, au moins une
+  // échéance modifiable, et AUCUN prélèvement en cours.
+  const estCarte = /^stripe_\d+x$/.test(adherent.mode_paiement) || (adherent.nb_echeances || 1) > 1;
+  if (!estCarte) return { ok: false, status: 409, error: "Cette action ne concerne que les dossiers en carte en plusieurs fois." };
+  if (adherent.annule_at) return { ok: false, status: 409, error: "Dossier annulé ou arrêté." };
+  const modifiables = restantes.filter((e) => e.modifiable);
+  if (modifiables.length === 0) return { ok: false, status: 409, error: "Aucune échéance non encaissée à modifier." };
+  if (enVol > 0) return { ok: false, status: 409, error: "Un prélèvement est en cours : réessayez dans quelques minutes." };
+
+  // Montant espèces : serveur revérifie le plafond (reste dû = somme des modifiables).
+  const especesCents = Math.max(0, eurosToCents(p.montantEspecesEuros));
+  if (especesCents > resteDuCents) return { ok: false, status: 400, error: `Le montant dépasse le reste dû (${centsToEuros(resteDuCents).toFixed(2).replace(".", ",")} €).` };
+  const newTotalCents = resteDuCents - especesCents;
+  if (newTotalCents > 0 && newTotalCents < MIN_ECHEANCE_CENTS) {
+    return { ok: false, status: 400, error: `Le reste (${centsToEuros(newTotalCents).toFixed(2).replace(".", ",")} €) est inférieur au minimum : encaissez tout le reste, ou laissez au moins ${centsToEuros(MIN_ECHEANCE_CENTS).toFixed(2).replace(".", ",")} €.` };
+  }
+
+  const base = modifiables.map((e) => ({ id: e.id, numero: e.numero, date: e.date }));
+  let updates: LigneEcheancier[] = [];
+  let inserts: { numero: number; montantCents: number; date: string }[] = [];
+  let annuleIds: string[] = [];
+
+  if (p.mode === "repartir") {
+    const r = modeRepartir(base, newTotalCents, MIN_ECHEANCE_CENTS);
+    if (r.sousMinimum) {
+      return { ok: false, status: 400, error: "Certaines échéances passeraient sous le minimum. Réduisez le nombre d'échéances.", proposeReduire: true, maxEcheances: maxEcheances(newTotalCents, MIN_ECHEANCE_CENTS) };
+    }
+    updates = r.lignes;
+  } else if (p.mode === "reduire") {
+    const k = Math.max(1, Math.min(Math.round(Number(p.kGardees || 1)), modifiables.length));
+    if (newTotalCents > 0 && k > maxEcheances(newTotalCents, MIN_ECHEANCE_CENTS)) {
+      return { ok: false, status: 400, error: `Avec ce reste, au plus ${maxEcheances(newTotalCents, MIN_ECHEANCE_CENTS)} échéance(s) possible(s) (minimum ${centsToEuros(MIN_ECHEANCE_CENTS).toFixed(2).replace(".", ",")} € chacune).` };
+    }
+    updates = modeReduire(base, k, newTotalCents).lignes;
+  } else {
+    // Personnaliser : la somme doit être EXACTEMENT le reste après espèces.
+    const saisie = (p.personnalise ?? []).map((l, i) => ({ id: null as string | null, numero: i + 1, montantCents: Math.round(l.montantCents), date: l.date }));
+    const v = validerPersonnalise(saisie, newTotalCents, MIN_ECHEANCE_CENTS, p.demainISO);
+    if (!v.ok) return { ok: false, status: 400, error: v.error };
+    const maxNumero = Math.max(0, ...restantes.map((e) => e.numero));
+    saisie.forEach((l, i) => {
+      if (i < modifiables.length) updates.push({ id: modifiables[i].id, numero: modifiables[i].numero, montantCents: l.montantCents, date: l.date });
+      else inserts.push({ numero: maxNumero + (i - modifiables.length) + 1, montantCents: l.montantCents, date: l.date });
+    });
+  }
+
+  // UNIFORME : toute échéance modifiable NON réécrite est retirée (annulée) — dont
+  // TOUTES quand les espèces soldent le reste (newTotal = 0). Jamais de prélèvement
+  // résiduel à l'ancien montant.
+  annuleIds = modifiables.filter((e) => !updates.some((u) => u.id === e.id)).map((e) => e.id);
+
+  // Dates : au plus tôt demain, ordre conservé (modes répartir/réduire gardent les
+  // dates d'origine, déjà >= aujourd'hui ; on revalide quand même par sécurité).
+  const toutesLignes = [...updates, ...inserts.map((i) => ({ id: null, numero: i.numero, montantCents: i.montantCents, date: i.date }))]
+    .sort((x, y) => x.date.localeCompare(y.date));
+
+  // Sécurité PaymentIntents : TOUTE échéance en échec touchée (réécrite OU annulée)
+  // voit son PI inspecté puis annulé avant l'écriture (sécurité du décalage) ; sinon
+  // un PI resté en requires_action pourrait aboutir après coup (double débit).
+  const echecs = modifiables.filter((e) => e.statut === "echec" && e.pid).map((e) => ({ pid: e.pid!, numero: e.numero, montantCents: e.montantCents }));
+  if (echecs.length > 0) {
+    const n = await neutraliserEchecs(supabase, stripeArg ?? getStripe(), adherent, echecs);
+    if (!n.ok) return n;
+  }
+
+  // Journal : avant/après.
+  const avant = modifiables.map((e) => ({ numero: e.numero, montant: centsToEuros(e.montantCents), date: e.date }));
+  const apres: EcheanceCalendrier[] = toutesLignes.map((l) => ({ numero: l.numero, montant: centsToEuros(l.montantCents), date: l.date }));
+  const versementId = especesCents > 0 ? crypto.randomUUID() : null;
+
+  const { data, error } = await supabase.rpc("modifier_echeancier", {
+    p_adherent: p.adherentId,
+    p_action: p.actionId,
+    p_versement: versementId ? { id: versementId, montant: centsToEuros(especesCents), note: (p.note ?? "").trim().slice(0, 80) || null } : null,
+    p_updates: updates.map((u) => ({ id: u.id, montant: centsToEuros(u.montantCents), date: u.date })),
+    p_inserts: inserts.map((i) => ({ numero: i.numero, montant: centsToEuros(i.montantCents), date: i.date })),
+    p_annule: annuleIds,
+    p_journal: { type_operation: "echeancier", avant, apres, montant_especes_cents: especesCents, motif: (p.motif ?? "").trim().slice(0, 80) || null, created_by: "admin" },
+  });
+  if (error) {
+    if (/echeance_indisponible/i.test(error.message)) {
+      return { ok: false, status: 409, error: "Un prélèvement est en cours : réessayez dans quelques minutes." };
+    }
+    return { ok: false, status: 500, error: error.message };
+  }
+  const deja = !!(data as { deja?: boolean } | null)?.deja;
+
+  // Statut dérivé par la source unique (mixte carte + espèces géré par le recalcul).
+  await recalculerEtatPaiement(p.adherentId, supabase);
+
+  // Calendrier réel après coup → mail.
+  const apresRows = exigerData(
+    await supabase.from("paiements").select("montant, numero_echeance, date_prevue").eq("adherent_id", p.adherentId).not("numero_echeance", "is", null).in("statut", ["en_attente", "en_cours", "echec"]),
+    "échéancier: calendrier après",
+  );
+  const calendrier: EcheanceCalendrier[] = (apresRows ?? [])
+    .map((e) => ({ numero: e.numero_echeance as number, montant: Number(e.montant || 0), date: e.date_prevue as string }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const solde = calendrier.length === 0;
+
+  if (!deja) {
+    try {
+      if (adherent.email) {
+        await sendEncaissementEcheancier({
+          email: adherent.email, prenom: adherent.prenom, mineur: estMineur(adherent.date_naissance),
+          especesEuros: centsToEuros(especesCents), dateFr: new Intl.DateTimeFormat("fr-FR").format(new Date()),
+          echeances: calendrier, resteEuros: centsToEuros(newTotalCents), solde,
+        });
+      }
+    } catch (e) { console.error("[ÉCHÉANCIER] mail adhérent échoué:", p.adherentId, e); }
+  }
+
+  return { ok: true, dejaTraite: deja, solde, calendrier, resteCents: newTotalCents, especesCents };
 }
 
 /** Marque l'échéance liée à un PaymentIntent comme payée. */

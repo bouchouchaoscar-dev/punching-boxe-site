@@ -196,13 +196,20 @@ create table if not exists public.decalages_echeances (
   adherent_id   uuid not null references public.adherents(id) on delete cascade,
   created_at    timestamptz not null default now(),
   created_by    text,
-  motif         text not null check (char_length(motif) <= 80),
+  motif         text check (char_length(motif) <= 80),  -- [025] facultatif (modif de montants sans report)
   avant         jsonb not null,
-  apres         jsonb not null default '[]'::jsonb
+  apres         jsonb not null default '[]'::jsonb,
+  type_operation        text not null default 'decalage', -- [025] 'decalage' | 'echeancier'
+  montant_especes_cents integer,                          -- [025] espèces encaissées lors de l'opération
+  versement_id          uuid                              -- [025] ligne paiements du versement espèces
 );
 create index if not exists decalages_echeances_adherent_idx
   on public.decalages_echeances (adherent_id, created_at desc);
 alter table public.decalages_echeances enable row level security;
+-- [025] Modification atomique de l'échéancier (voir migration 025) :
+-- function public.modifier_echeancier(uuid, uuid, jsonb, jsonb, jsonb, uuid[], jsonb) returns jsonb
+-- revoke execute … from public, anon, authenticated ; grant execute … to service_role
+-- (réservée au serveur ; versement espèces + recalcul de l'échéancier = tout ou rien).
 
 -- ---------------------------------------------------------------------------
 -- 3bis) CHANGEMENTS DE FORMULE (migration 018) — historique + relances. Le

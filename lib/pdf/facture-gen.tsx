@@ -96,8 +96,10 @@ export async function construireFacturePdf(
   //     (echeances_payees >= nb_echeances). Sinon → attestation (détail restant).
   const nbEch = a.nb_echeances || 1;
   const fractionne = nbEch > 1;
+  // [025] Un fractionné peut être soldé en MIXTE (carte + espèces) : toutes les
+  // échéances carte ne sont alors pas « payées », mais le statut dérivé l'est.
   const solde = fractionne
-    ? (a.echeances_payees ?? 0) >= nbEch
+    ? (a.echeances_payees ?? 0) >= nbEch || estPaiementSolde(a)
     : estPaiementSolde(a) && !paiementIncoherent(a);
 
   // Disponibilité : soldé OU au moins une échéance réellement encaissée.
@@ -168,17 +170,32 @@ export async function construireFacturePdf(
     /* table 018 absente → pas de supplément (rien ne casse) */
   }
 
+  // [025] Versements ESPÈCES de la COTISATION (numéro null, sans carte, payés,
+  // changement_id null) : un fractionné carte peut être réglé en partie en espèces.
+  const cashFull = await supabase
+    .from("paiements")
+    .select("date_paiement, changement_id")
+    .eq("adherent_id", adherentId)
+    .is("numero_echeance", null)
+    .is("stripe_payment_intent_id", null)
+    .eq("statut", "paye")
+    .order("date_paiement", { ascending: false });
+  const cashRows = (cashFull.error
+    ? ((await supabase.from("paiements").select("date_paiement").eq("adherent_id", adherentId).is("numero_echeance", null).is("stripe_payment_intent_id", null).eq("statut", "paye").order("date_paiement", { ascending: false })).data ?? []).map((r) => ({ ...r, changement_id: null }))
+    : (cashFull.data ?? [])) as Record<string, unknown>[];
+  const cashCotisation = cashRows.filter((r) => ((r.changement_id as string | null) ?? null) === null);
+  const aDesEspeces = cashCotisation.length > 0;
+
   // Libellé lisible du mode de règlement (jamais la valeur brute "stripe_3x").
   const nbEchLabel = a.nb_echeances || 1;
+  const estCarteN = a.mode_paiement === "stripe_2x" || a.mode_paiement === "stripe_3x" || a.mode_paiement === "stripe_4x";
   const modePaiement =
     a.mode_paiement === "especes"
       ? "Espèces"
       : a.mode_paiement === "stripe_1x"
         ? "Carte bancaire"
-        : a.mode_paiement === "stripe_2x" ||
-            a.mode_paiement === "stripe_3x" ||
-            a.mode_paiement === "stripe_4x"
-          ? `Carte bancaire — paiement en ${nbEchLabel} fois`
+        : estCarteN
+          ? `Carte bancaire — paiement en ${nbEchLabel} fois${aDesEspeces ? " et espèces" : ""}`
           : "Non précisé";
 
   // Date d'ENCAISSEMENT RÉEL (jamais la date d'inscription) :
@@ -190,27 +207,17 @@ export async function construireFacturePdf(
     .map((e) => e.date)
     .filter((d): d is string => !!d)
     .sort();
-  let dernierVersementEspeces: string | null = null;
-  if (a.mode_paiement === "especes") {
-    const full = await supabase
-      .from("paiements")
-      .select("date_paiement, changement_id")
-      .eq("adherent_id", adherentId)
-      .is("numero_echeance", null)
-      .is("stripe_payment_intent_id", null)
-      .eq("statut", "paye")
-      .order("date_paiement", { ascending: false });
-    const rows = full.error
-      ? ((await supabase.from("paiements").select("date_paiement").eq("adherent_id", adherentId).is("numero_echeance", null).is("stripe_payment_intent_id", null).eq("statut", "paye").order("date_paiement", { ascending: false })).data ?? []).map((r) => ({ ...r, changement_id: null }))
-      : (full.data ?? []);
-    // Cotisation uniquement (changement_id null) pour la date de paiement principale.
-    const cot = (rows as Record<string, unknown>[]).filter((r) => ((r.changement_id as string | null) ?? null) === null);
-    dernierVersementEspeces = (cot[0]?.date_paiement as string) ?? null;
-  }
+  // Dernier versement espèces de la cotisation (déjà chargé, trié desc).
+  const dernierVersementEspeces = (cashCotisation[0]?.date_paiement as string) ?? null;
   const dateEncaissementIso =
     a.mode_paiement === "especes"
       ? (dernierVersementEspeces ?? a.engage_at ?? null)
-      : (datesReglees[datesReglees.length - 1] ?? null);
+      : // [025] Carte (éventuellement mixte) → la plus récente entre la dernière
+        // échéance carte réglée et le dernier versement espèces.
+        [datesReglees[datesReglees.length - 1] ?? null, dernierVersementEspeces]
+          .filter((d): d is string => !!d)
+          .sort()
+          .pop() ?? null;
   let datePaiement = "";
   if (dateEncaissementIso) {
     const d = new Date(dateEncaissementIso);

@@ -116,6 +116,12 @@ export const CONFIG_CLUB = {
   },
 
   // -- TARIFS (VALEURS ; le moteur de calcul reste dans lib/pricing.ts) -----
+  // Montant minimum d'une échéance carte (contrainte Stripe) — paramétrable, aucun
+  // nombre en dur ailleurs. En dessous, une échéance ne peut pas être prélevée.
+  paiement: {
+    montantMinEcheanceCents: 50, // 0,50 € (minimum Stripe EUR)
+  },
+
   tarifs: {
     adhesion: 30, // 1ère année uniquement (nouveau membre)
     prepaPhysique: PREPA_PLEIN, // option prépa plein tarif

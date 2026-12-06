@@ -5,6 +5,7 @@ import { adminAuthHeaders } from "@/lib/admin-auth";
 import { euro } from "@/lib/pricing";
 import { echeanceDecalable } from "@/lib/decalage-echeances";
 import { DecalerEcheancesModal } from "./DecalerEcheancesModal";
+import { ModifierEchoancierModal } from "./ModifierEchoancierModal";
 import type { Adherent, Paiement } from "@/lib/types";
 
 // Panneau « Gérer le paiement » : découple le REMBOURSEMENT (montant, carte ou
@@ -60,11 +61,16 @@ export function GererPaiementModal({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [decalerOpen, setDecalerOpen] = useState(false);
+  // [025] Écran unique « Modifier l'échéancier » (null = fermé ; directEncaissement ouvre sur l'encaissement).
+  const [echeancierOpen, setEcheancierOpen] = useState<null | { direct: boolean }>(null);
 
-  // Décalage possible uniquement s'il reste une échéance NON encaissée et que le
-  // dossier n'est ni annulé ni arrêté (annule_at posé par la fin d'inscription).
+  // Modification/décalage possibles uniquement s'il reste une échéance NON encaissée
+  // et que le dossier n'est ni annulé ni arrêté (annule_at posé par la fin d'inscription).
   const nbDecalables = useMemo(() => paiements.filter((p) => echeanceDecalable(p)).length, [paiements]);
   const peutDecaler = !adherent.annule_at && nbDecalables > 0;
+  // Carte en plusieurs fois (l'écran « Modifier l'échéancier » ne concerne que ces dossiers).
+  const estCarteFractionnee = /^stripe_\d+x$/.test(adherent.mode_paiement || "") || (adherent.nb_echeances || 1) > 1;
+  const peutModifier = peutDecaler && estCarteFractionnee;
 
   const montant =
     Math.round((parseFloat(montantStr.replace(",", ".")) || 0) * 100) / 100;
@@ -142,20 +148,27 @@ export function GererPaiementModal({
           <Box label="Encaissé" value={euro(encaisse)} accent />
         </div>
 
-        {/* Décaler les échéances : report des échéances non encaissées. */}
+        {/* Échéancier : écran unique (modifier montants / encaisser espèces) + décalage rapide des dates. */}
         {step === "choix" && peutDecaler && (
           <div className="mt-4 rounded-xl border border-line p-3">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <span className="block text-sm font-semibold text-ink">Décaler les échéances</span>
-                <span className="text-xs text-smoke">{nbDecalables} échéance(s) non encaissée(s) reportable(s)</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDecalerOpen(true)}
-                className="shrink-0 rounded-full border border-orange px-4 py-2 text-sm font-bold text-orange hover:bg-orange-50"
-              >
-                Décaler
+            <span className="block text-sm font-semibold text-ink">Échéancier</span>
+            <span className="text-xs text-smoke">{nbDecalables} échéance(s) non encaissée(s)</span>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {peutModifier && (
+                <>
+                  <button type="button" onClick={() => setEcheancierOpen({ direct: false })}
+                    className="rounded-full border border-orange px-4 py-2 text-sm font-bold text-orange hover:bg-orange-50">
+                    Modifier l&apos;échéancier
+                  </button>
+                  <button type="button" onClick={() => setEcheancierOpen({ direct: true })}
+                    className="rounded-full border border-orange px-4 py-2 text-sm font-bold text-orange hover:bg-orange-50">
+                    Encaisser des espèces
+                  </button>
+                </>
+              )}
+              <button type="button" onClick={() => setDecalerOpen(true)}
+                className="rounded-full border border-line px-4 py-2 text-sm font-semibold text-ink hover:border-orange">
+                Décaler les dates
               </button>
             </div>
           </div>
@@ -270,6 +283,14 @@ export function GererPaiementModal({
           paiements={paiements}
           onClose={() => setDecalerOpen(false)}
           onDone={(msg) => { setDecalerOpen(false); onDone(msg); }}
+        />
+      )}
+      {echeancierOpen && (
+        <ModifierEchoancierModal
+          adherent={adherent}
+          directEncaissement={echeancierOpen.direct}
+          onClose={() => setEcheancierOpen(null)}
+          onDone={(msg) => { setEcheancierOpen(null); onDone(msg); }}
         />
       )}
     </div>

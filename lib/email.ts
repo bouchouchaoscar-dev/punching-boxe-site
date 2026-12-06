@@ -946,6 +946,51 @@ export async function sendDecalageEcheances(d: {
   return client.emails.send({ from: FROM, to: d.email, replyTo: REPLY_TO, subject: titre, html });
 }
 
+// [025] Encaissement espèces sur un dossier carte + nouvel échéancier. UN SEUL mail,
+// vouvoyé, sans accord de genre, sans tiret long, sans la note interne. Deux variantes :
+// soldé (plus aucun prélèvement) ou nouvel échéancier restant.
+export async function sendEncaissementEcheancier(d: {
+  email: string;
+  prenom: string;
+  mineur: boolean;
+  especesEuros: number; // 0 = simple modification (sans encaissement)
+  dateFr: string; // "JJ/MM/AAAA"
+  echeances: { numero: number; montant: number; date: string }[];
+  resteEuros: number;
+  solde: boolean;
+}) {
+  const client = getResend();
+  if (!client) return { skipped: true as const };
+  const salutation = d.mineur ? "Bonjour," : `Bonjour ${d.prenom},`;
+  const titre = d.solde ? "Votre inscription est réglée" : "Votre nouvel échéancier";
+  const dateIsoFr = (iso: string) => { const [y, m, j] = iso.split("-"); return `${j}/${m}/${y}`; };
+  const recu = d.especesEuros > 0
+    ? `<p style="line-height:1.6;color:#444">Nous avons bien reçu votre règlement de <strong>${euro(d.especesEuros)}</strong> en espèces le <strong>${d.dateFr}</strong>.</p>`
+    : "";
+
+  let corps: string;
+  if (d.solde) {
+    corps = `${recu}<p style="line-height:1.6;color:#444">Votre inscription est entièrement réglée. Aucun autre prélèvement ne sera effectué.</p>`;
+  } else {
+    const lignes = d.echeances
+      .map((e) => `<li style="margin:4px 0;color:#444"><strong>${euro(e.montant)}</strong> le <strong>${dateIsoFr(e.date)}</strong></li>`)
+      .join("");
+    corps = `${recu}
+      <p style="line-height:1.6;color:#444">Voici votre nouvel échéancier :</p>
+      <ul style="margin:12px 0 16px;padding-left:20px">${lignes}</ul>
+      <p style="line-height:1.6;color:#444">Il vous reste <strong>${euro(d.resteEuros)}</strong> à régler. Ces montants seront prélevés automatiquement sur votre carte.</p>`;
+  }
+
+  const html = wrap(`
+    <h1 style="font-size:20px;margin:0 0 12px">${titre}</h1>
+    <p style="line-height:1.6;color:#444">${salutation}</p>
+    ${corps}
+    <p style="line-height:1.6;color:#444;margin-top:12px">À très bientôt au club,<br/>L'équipe ${CLUB.nomCourt}</p>
+    <p style="font-size:12px;color:#999;margin-top:22px"><a href="${unsubscribeUrl(d.email)}" style="color:#999;text-decoration:underline">Se désinscrire des communications</a></p>
+  `);
+  return client.emails.send({ from: FROM, to: d.email, replyTo: REPLY_TO, subject: titre, html });
+}
+
 // [023] Affectation sur une période — UN SEUL mail récapitulatif par prof (jamais un
 // mail par séance ; jamais pour une séance passée : l'appelant ne transmet que les
 // séances d'aujourd'hui et futures). Liste des cours + période + nombre de séances.
