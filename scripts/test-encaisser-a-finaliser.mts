@@ -40,14 +40,20 @@ function fakeDb(tables: Record<string, Row[]>) {
       if (name !== "encaisser_a_finaliser") return { data: null, error: { message: "unknown fn" } };
       const P = tables.paiements ?? (tables.paiements = []);
       const Ad = tables.adherents ?? [];
-      const v = a.p_versement as Row;
-      if (P.some((r) => r.id === v.id)) return { data: { deja: true }, error: null };
-      // delete placeholders carte (statut != paye ET (numero!=null OU PI!=null))
-      for (let i = P.length - 1; i >= 0; i--) { const r = P[i]; if (r.adherent_id === a.p_adherent && r.statut !== "paye" && (r.numero_echeance != null || r.stripe_payment_intent_id != null)) P.splice(i, 1); }
-      P.push({ id: v.id, adherent_id: a.p_adherent, montant: num(v.montant), statut: "paye", numero_echeance: null, stripe_payment_intent_id: null, changement_id: null, note: v.note ?? null, date_prevue: "2026-12-18", date_paiement: "2026-12-18T10:00:00Z" });
+      // Garde en_cours (comme le RAISE côté SQL).
+      if (P.some((r) => r.adherent_id === a.p_adherent && r.statut === "en_cours")) return { data: null, error: { message: "prelevement_en_cours" } };
+      const vers = a.p_versements as Row[];
+      const first = vers[0]?.id;
+      if (P.some((r) => r.id === first)) return { data: { deja: true }, error: null };
+      // ANNULE (jamais DELETE) les placeholders de cotisation non encaissés.
+      for (const r of P) { if (r.adherent_id === a.p_adherent && ["en_attente", "echec"].includes(r.statut as string) && (r.changement_id ?? null) == null) r.statut = "annule"; }
+      for (const v of vers) {
+        if (P.some((r) => r.id === v.id)) continue;
+        P.push({ id: v.id, adherent_id: a.p_adherent, montant: num(v.montant), statut: "paye", numero_echeance: null, stripe_payment_intent_id: null, changement_id: (v.changement_id as string | null) ?? null, note: v.note ?? null, date_prevue: "2026-12-18", date_paiement: "2026-12-18T10:00:00Z" });
+      }
       const ad = Ad.find((x) => x.id === a.p_adherent);
       if (ad) {
-        Object.assign(ad, { stripe_payment_intent_id: null, stripe_setup_intent_id: null, derniere_erreur_stripe: null, derniere_erreur_code: null, statut_paiement: "en_attente", relance_panier_envoyee_at: ad.relance_panier_envoyee_at ?? "2026-12-18", relance_panier_2_envoyee_at: ad.relance_panier_2_envoyee_at ?? "2026-12-18" });
+        Object.assign(ad, { stripe_payment_intent_id: null, stripe_setup_intent_id: null, derniere_erreur_stripe: null, derniere_erreur_code: null, statut_paiement: "en_attente", relance_panier_envoyee_at: ad.relance_panier_envoyee_at ?? "2026-12-18", relance_panier_2_envoyee_at: ad.relance_panier_2_envoyee_at ?? "2026-12-18", relance_dossier_1_at: ad.relance_dossier_1_at ?? "2026-12-18", relance_dossier_2_at: ad.relance_dossier_2_at ?? "2026-12-18" });
         if (a.p_passer_especes) Object.assign(ad, { mode_paiement: "especes", nb_echeances: 1, prochaine_echeance: null });
       }
       return { data: { deja: false }, error: null };
@@ -99,7 +105,8 @@ console.log("\n== Partiel + reste ESPÈCES : mode especes, en attente ==");
   const r = await run(db, { montantEuros: 200 }, st);
   check("ok, non soldé, reste espèces", r.ok === true && r.solde === false && (r as { resteMode: string }).resteMode === "especes", r);
   check("PaymentIntent 1x annulé", st.calls.piCancel === 1);
-  check("placeholder carte supprimé", !db._t.paiements.some((x) => x.numero_echeance === 1));
+  const ph = db._t.paiements.find((x) => x.numero_echeance === 1);
+  check("placeholder carte ANNULÉ (jamais supprimé)", !!ph && ph.statut === "annule", ph);
   check("ligne espèces 200 €", db._t.paiements.some((x) => Number(x.montant) === 200 && x.numero_echeance == null));
   check("mode especes, en_attente", db._t.adherents[0].mode_paiement === "especes" && db._t.adherents[0].statut_paiement === "en_attente");
 }
@@ -153,6 +160,59 @@ console.log("\n== Dépassement du reste refusé ; déjà soldé refusé ; double
   const a1 = await run(dbDbl, { montantEuros: 200, versementId: "VX" }, st);
   const a2 = await run(dbDbl, { montantEuros: 200, versementId: "VX" }, st);
   check("double-clic (même versementId) → 1 seule ligne, 2e dejaTraite", a1.ok && a2.ok && (a2 as { dejaTraite?: boolean }).dejaTraite === true && dbDbl._t.paiements.filter((x) => x.statut === "paye").length === 1, [a1, a2]);
+}
+
+console.log("\n== Sécurité des lignes : rembourse intact, annulé (pas supprimé), supplément conservé ==");
+{
+  // Dossier carte 1x à finaliser AVEC : une ligne remboursée (historique), un
+  // placeholder carte en_attente, un supplément de changement de formule DÛ.
+  const db = fakeDb({
+    adherents: [adh({ montant_total: 430, mode_paiement: "stripe_1x", nb_echeances: 1, stripe_setup_intent_id: null, stripe_payment_intent_id: "pi_x" })],
+    changements_formule: [{ id: "CH", dossier_id: "D", montant_cents: 7000, mode_reglement: "carte", statut: "actif", paiement_id: "sup1" }],
+    paiements: [
+      { id: "rb", adherent_id: "D", montant: 50, montant_rembourse: 50, statut: "rembourse", numero_echeance: 9, stripe_payment_intent_id: "pi_old", changement_id: null },
+      { id: "ph", adherent_id: "D", montant: 430, statut: "en_attente", numero_echeance: 1, stripe_payment_intent_id: "pi_x", changement_id: null },
+      { id: "sup1", adherent_id: "D", montant: 70, statut: "en_attente", numero_echeance: null, stripe_payment_intent_id: null, changement_id: "CH" },
+    ],
+  });
+  const st = fakeStripe({ piStatus: "requires_payment_method" });
+  // reste dû total = cotisation (430) + supplément dû (70) = 500. On encaisse 430.
+  const r = await run(db, { montantEuros: 430 }, st);
+  check("reste dû inclut le supplément (430 encaissables sans dépasser)", r.ok === true, r);
+  check("ligne REMBOURSÉE intacte (jamais touchée)", db._t.paiements.find((x) => x.id === "rb")!.statut === "rembourse");
+  check("placeholder cotisation ANNULÉ (présent, pas supprimé)", db._t.paiements.find((x) => x.id === "ph")!.statut === "annule");
+  check("ligne SUPPLÉMENT conservée (toujours due, en_attente)", db._t.paiements.find((x) => x.id === "sup1")!.statut === "en_attente");
+  check("versement espèces de cotisation (430, changement_id null)", db._t.paiements.some((x) => Number(x.montant) === 430 && x.statut === "paye" && x.numero_echeance == null && (x.changement_id ?? null) == null));
+  check("aucun versement n'a touché le supplément", !db._t.paiements.some((x) => x.statut === "paye" && x.changement_id === "CH"));
+}
+
+console.log("\n== Dépassement avec supplément : max = cotisation + supplément ==");
+{
+  const db = fakeDb({
+    adherents: [adh({ montant_total: 430, mode_paiement: "stripe_1x", nb_echeances: 1, stripe_setup_intent_id: null })],
+    changements_formule: [{ id: "CH", dossier_id: "D", montant_cents: 7000, mode_reglement: "carte", statut: "actif", paiement_id: null }],
+    paiements: [],
+  });
+  const st = fakeStripe({});
+  const trop = await run(db, { montantEuros: 510 }, st); // > 500
+  check("au-delà de 500 € refusé", trop.ok === false && (trop as { status: number }).status === 400, trop);
+  const okTout = await run(db, { tout: true }, st); // 500 : cotisation 430 + supplément 70
+  check("tout (500 €) accepté : cotisation 430 + supplément 70", okTout.ok === true && okTout.solde === true, okTout);
+  check("versement cotisation 430 + versement supplément 70", db._t.paiements.some((x) => Number(x.montant) === 430 && (x.changement_id ?? null) == null) && db._t.paiements.some((x) => Number(x.montant) === 70 && x.changement_id === "CH"));
+}
+
+console.log("\n== Ligne en_cours (claim cron) → REFUS complet, rien écrit ==");
+{
+  const db = fakeDb({
+    adherents: [adh({ montant_total: 430, mode_paiement: "stripe_4x", nb_echeances: 4, stripe_setup_intent_id: "seti_z" })],
+    changements_formule: [],
+    paiements: [{ id: "enc", adherent_id: "D", montant: 107.5, statut: "en_cours", numero_echeance: 2, stripe_payment_intent_id: null, changement_id: null }],
+  });
+  const st = fakeStripe({});
+  const r = await run(db, { tout: true }, st);
+  check("refus 409 (prélèvement en cours)", r.ok === false && (r as { status: number }).status === 409, r);
+  check("aucun appel Stripe (refus AVANT)", st.calls.siCancel === 0 && st.calls.piCancel === 0);
+  check("ligne en_cours intacte, aucun versement créé", db._t.paiements.find((x) => x.id === "enc")!.statut === "en_cours" && !db._t.paiements.some((x) => x.statut === "paye"));
 }
 
 console.log(`\nRésultat : ${ok} OK / ${ko} KO`);

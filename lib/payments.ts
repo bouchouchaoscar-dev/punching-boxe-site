@@ -1184,12 +1184,19 @@ export async function modifierEcheancier(
 // suspens (anti double-paiement), puis enregistre le versement atomiquement.
 // ============================================================================
 
-/** Reste dû d'un dossier à finaliser = total − espèces déjà encaissées (cotisation). */
+type SupplementDu = { changementId: string; resteCents: number };
+
+/**
+ * Reste dû d'un dossier à finaliser. Le reste dû TOTAL inclut la COTISATION (total
+ * − espèces de cotisation déjà encaissées) ET les SUPPLÉMENTS de changement de
+ * formule encore dus (ils restent dus : l'encaissement ne les fait pas disparaître).
+ * Expose aussi s'il existe une ligne en_cours (prélèvement en route → refus).
+ */
 export async function etatAFinaliser(
   supabase: SupabaseClient,
   adherentId: string,
 ): Promise<
-  | { ok: true; adherent: { id: string; prenom: string; nom: string; email: string | null; date_naissance: string | null; montant_total: number; mode_paiement: string | null; statut_paiement: string; annule_at: string | null; stripe_payment_intent_id: string | null; stripe_setup_intent_id: string | null }; resteDuCents: number; cashCents: number }
+  | { ok: true; adherent: { id: string; prenom: string; nom: string; email: string | null; date_naissance: string | null; montant_total: number; mode_paiement: string | null; statut_paiement: string; annule_at: string | null; stripe_payment_intent_id: string | null; stripe_setup_intent_id: string | null }; cotisationResteCents: number; supplementsDus: SupplementDu[]; supplementsResteCents: number; resteDuCents: number; cashCents: number; enCours: boolean }
   | { ok: false; status: number; error: string }
 > {
   const a = exigerData(
@@ -1197,10 +1204,40 @@ export async function etatAFinaliser(
     "à finaliser: lecture adhérent",
   );
   if (!a) return { ok: false, status: 404, error: "Dossier introuvable." };
-  const rows = await lignesEspeces(supabase, adherentId);
+
+  const rows = await lignesEspeces(supabase, adherentId); // id, montant, statut, numero, pid, changement_id
   const cashCents = eurosToCents(totalEncaisseEspeces(rows, { changementId: null }));
-  const resteDuCents = Math.max(0, eurosToCents(Number((a as { montant_total?: number }).montant_total || 0)) - cashCents);
-  return { ok: true, adherent: a as never, resteDuCents, cashCents };
+  const cotisationResteCents = Math.max(0, eurosToCents(Number((a as { montant_total?: number }).montant_total || 0)) - cashCents);
+
+  // Prélèvement en cours (claim du cron) sur une échéance ?
+  const enCours = (rows as { statut: string; numero_echeance: number | null }[]).some((r) => r.statut === "en_cours");
+
+  // Suppléments de changement de formule ENCORE DUS (cas b séparé, hors offerts).
+  // Encaissé d'un supplément = versements liés (changement_id) + éventuelle ligne
+  // historique (paiement_id). Jamais annulé par cet encaissement.
+  const supplementsDus: SupplementDu[] = [];
+  const chg = await supabase
+    .from("changements_formule")
+    .select("id, montant_cents, mode_reglement, statut, paiement_id")
+    .eq("dossier_id", adherentId)
+    .eq("statut", "actif");
+  if (!chg.error) {
+    for (const c of chg.data ?? []) {
+      const m = c.mode_reglement as string | null;
+      const duCents = Math.round(Number(c.montant_cents || 0));
+      if (duCents <= 0 || !(m === "a_regler" || m === "especes" || m === "carte")) continue;
+      let enc = 0;
+      for (const r of rows as { id: string; statut: string | null; montant: number | string | null; changement_id?: string | null }[]) {
+        if (r.statut !== "paye") continue;
+        if (r.changement_id === c.id || ((r.changement_id ?? null) == null && r.id === (c.paiement_id as string | null))) enc += eurosToCents(Number(r.montant || 0));
+      }
+      const resteCents = Math.max(0, duCents - enc);
+      if (resteCents > 0) supplementsDus.push({ changementId: c.id as string, resteCents });
+    }
+  }
+  const supplementsResteCents = supplementsDus.reduce((s, x) => s + x.resteCents, 0);
+  const resteDuCents = cotisationResteCents + supplementsResteCents;
+  return { ok: true, adherent: a as never, cotisationResteCents, supplementsDus, supplementsResteCents, resteDuCents, cashCents, enCours };
 }
 
 // Invalide tout paiement carte en suspens AVANT d'encaisser (sécurité du décalage).
@@ -1258,8 +1295,10 @@ export async function encaisserSurDossierAFinaliser(
 > {
   const etat = await etatAFinaliser(supabase, p.adherentId);
   if (!etat.ok) return etat;
-  const { adherent, resteDuCents } = etat;
+  const { adherent, resteDuCents, cotisationResteCents, supplementsDus } = etat;
   if (adherent.annule_at) return { ok: false, status: 409, error: "Dossier annulé ou arrêté." };
+  // Prélèvement en cours → refus COMPLET, rien écrit (ni Stripe, ni base).
+  if (etat.enCours) return { ok: false, status: 409, error: "Un prélèvement est en cours : réessayez dans quelques minutes." };
   if (resteDuCents <= 0) return { ok: false, status: 409, error: "Ce dossier est déjà soldé." };
 
   const cashCents = p.tout ? resteDuCents : eurosToCents(Number(p.montantEuros || 0));
@@ -1267,7 +1306,23 @@ export async function encaisserSurDossierAFinaliser(
     return { ok: false, status: 400, error: `Montant invalide : le reste dû est de ${centsToEuros(resteDuCents).toFixed(2).replace(".", ",")} €.` };
   }
   const solde = cashCents >= resteDuCents;
-  const passerEspeces = solde || !p.resteEnCarte;
+
+  // Allocation : COTISATION d'abord, puis les SUPPLÉMENTS encore dus (dans l'ordre).
+  const cotisationPart = Math.min(cashCents, cotisationResteCents);
+  let reste = cashCents - cotisationPart;
+  const versements: { id: string; montant: number; note: string | null; changement_id: string | null }[] = [];
+  const note = (p.note ?? "").trim().slice(0, 80) || null;
+  if (cotisationPart > 0) versements.push({ id: p.versementId, montant: centsToEuros(cotisationPart), note, changement_id: null });
+  for (const sup of supplementsDus) {
+    if (reste <= 0) break;
+    const part = Math.min(reste, sup.resteCents);
+    reste -= part;
+    versements.push({ id: versements.length === 0 ? p.versementId : crypto.randomUUID(), montant: centsToEuros(part), note: null, changement_id: sup.changementId });
+  }
+  // La COTISATION (hors supplément) passe-t-elle en espèces, ou reste-t-elle à régler
+  // par carte ? (le supplément est indépendant). passerEspeces pilote le mode.
+  const cotisationSoldee = cotisationPart >= cotisationResteCents;
+  const passerEspeces = cotisationSoldee || !p.resteEnCarte;
 
   // Sécurité Stripe (uniquement s'il reste une intention en suspens).
   if (adherent.stripe_payment_intent_id || adherent.stripe_setup_intent_id) {
@@ -1277,16 +1332,20 @@ export async function encaisserSurDossierAFinaliser(
 
   const { data, error } = await supabase.rpc("encaisser_a_finaliser", {
     p_adherent: p.adherentId,
-    p_versement: { id: p.versementId, montant: centsToEuros(cashCents), note: (p.note ?? "").trim().slice(0, 80) || null },
+    p_versements: versements,
     p_passer_especes: passerEspeces,
   });
-  if (error) return { ok: false, status: 500, error: error.message };
+  if (error) {
+    if (/prelevement_en_cours/i.test(error.message)) return { ok: false, status: 409, error: "Un prélèvement est en cours : réessayez dans quelques minutes." };
+    return { ok: false, status: 500, error: error.message };
+  }
   const deja = !!(data as { deja?: boolean } | null)?.deja;
 
   await recalculerEtatPaiement(p.adherentId, supabase);
 
   const resteApresCents = resteDuCents - cashCents;
-  const resteMode: "especes" | "carte" = solde ? "especes" : p.resteEnCarte ? "carte" : "especes";
+  // Reste réglé par carte seulement si une PART de COTISATION reste à payer par carte.
+  const resteMode: "especes" | "carte" = solde ? "especes" : p.resteEnCarte && cotisationResteCents - cotisationPart > 0 ? "carte" : "especes";
   if (!deja && adherent.email) {
     try {
       await sendEncaissementAFinaliser({
