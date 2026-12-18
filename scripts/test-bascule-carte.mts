@@ -41,7 +41,10 @@ const finaliser = read("app/api/mon-espace/finaliser/route.ts");
 check("finaliser : réutilisé (pas de 2e tunnel) + montant serveur figé", finaliser.includes("Number(adherent.montant_total)") && !/req\.body\.(montant|total)/.test(finaliser));
 check("finaliser : détecte la bascule espèces", finaliser.includes("const switchEspeces ="));
 check("finaliser : mode NON changé au clic pour la bascule", finaliser.includes('mode_paiement: switchEspeces ? "especes" : mode'));
-check("finaliser : ardoise propre (idempotence) — anciennes tentatives supprimées", finaliser.includes('.from("paiements").delete().eq("adherent_id"'));
+// [026] Ardoise propre pour la CARTE uniquement : on supprime les placeholders
+// d'échéance (numéro ou PI), en PRÉSERVANT les versements espèces déjà encaissés.
+check("finaliser : supprime les placeholders carte en préservant les espèces", finaliser.includes('.delete()') && finaliser.includes('.or("numero_echeance.not.is.null,stripe_payment_intent_id.not.is.null")'));
+check("finaliser : montant = RESTE dû (total − espèces encaissées)", finaliser.includes("Number(adherent.montant_total) - cashCotisation"));
 check("finaliser : échéancier selon la saison (echeancesAutorisees)", finaliser.includes("echeancesAutorisees(now)"));
 
 const payments = read("lib/payments.ts");

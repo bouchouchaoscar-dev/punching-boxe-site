@@ -17,7 +17,8 @@ import { totalEncaisseEspeces, resteDuEspeces, versementValide, type VersementRo
 import { decalerDateMois, echeanceDecalable, validerNouvellesDates } from "./decalage-echeances";
 import { modeRepartir, modeReduire, validerPersonnalise, maxEcheances, type LigneEcheancier } from "./echeancier-mixte";
 import { CONFIG_CLUB } from "./config-club";
-import { sendDecalageEcheances, sendEncaissementEcheancier } from "./email";
+import { sendDecalageEcheances, sendEncaissementEcheancier, sendEncaissementAFinaliser } from "./email";
+import { SITE_URL } from "./constants";
 import type { Adherent, Paiement } from "./types";
 
 // [025] Montant minimum d'une échéance carte (contrainte Stripe), paramétrable.
@@ -1175,6 +1176,127 @@ export async function modifierEcheancier(
   }
 
   return { ok: true, dejaTraite: deja, solde, calendrier, resteCents: newTotalCents, especesCents };
+}
+
+// ============================================================================
+// [026] ENCAISSER DES ESPÈCES sur un dossier « PAIEMENT À FINALISER » (carte
+// choisie — ou aucun mode — rien encaissé). Invalide d'abord le paiement carte en
+// suspens (anti double-paiement), puis enregistre le versement atomiquement.
+// ============================================================================
+
+/** Reste dû d'un dossier à finaliser = total − espèces déjà encaissées (cotisation). */
+export async function etatAFinaliser(
+  supabase: SupabaseClient,
+  adherentId: string,
+): Promise<
+  | { ok: true; adherent: { id: string; prenom: string; nom: string; email: string | null; date_naissance: string | null; montant_total: number; mode_paiement: string | null; statut_paiement: string; annule_at: string | null; stripe_payment_intent_id: string | null; stripe_setup_intent_id: string | null }; resteDuCents: number; cashCents: number }
+  | { ok: false; status: number; error: string }
+> {
+  const a = exigerData(
+    await supabase.from("adherents").select("id, prenom, nom, email, date_naissance, montant_total, mode_paiement, statut_paiement, annule_at, stripe_payment_intent_id, stripe_setup_intent_id").eq("id", adherentId).maybeSingle(),
+    "à finaliser: lecture adhérent",
+  );
+  if (!a) return { ok: false, status: 404, error: "Dossier introuvable." };
+  const rows = await lignesEspeces(supabase, adherentId);
+  const cashCents = eurosToCents(totalEncaisseEspeces(rows, { changementId: null }));
+  const resteDuCents = Math.max(0, eurosToCents(Number((a as { montant_total?: number }).montant_total || 0)) - cashCents);
+  return { ok: true, adherent: a as never, resteDuCents, cashCents };
+}
+
+// Invalide tout paiement carte en suspens AVANT d'encaisser (sécurité du décalage).
+// PaymentIntent 1x : succeeded/processing → refus + « à vérifier » ; sinon annulation
+// vérifiée. SetupIntent fractionné : annulé si possible (ne débite jamais). Fail-closed.
+async function invaliderCarteEnSuspens(
+  supabase: SupabaseClient,
+  stripe: ReturnType<typeof getStripe>,
+  a: { id: string; prenom: string; nom: string; montant_total: number; stripe_payment_intent_id: string | null; stripe_setup_intent_id: string | null },
+): Promise<{ ok: true } | { ok: false; status: number; error: string; aVerifier?: boolean }> {
+  if (a.stripe_payment_intent_id) {
+    let pi: { status: string };
+    try { pi = await stripe.paymentIntents.retrieve(a.stripe_payment_intent_id); }
+    catch { return { ok: false, status: 502, error: "Vérification du paiement impossible (Stripe). Réessayez." }; }
+    if (pi.status === "succeeded" || pi.status === "processing") {
+      await supabase.from("adherents").update({ paiement_a_verifier: true }).eq("id", a.id);
+      try {
+        await sendAdminAlertePaiement({ prenom: a.prenom, nom: a.nom, adherentId: a.id, montant: Number(a.montant_total || 0), paymentIntentId: a.stripe_payment_intent_id, issue: `Encaissement espèces REFUSÉ : un paiement carte est « ${pi.status} » sur Stripe. Dossier passé « à vérifier », rien encaissé — arbitrage manuel requis.` });
+      } catch (e) { console.error("[À FINALISER] alerte à vérifier échouée:", a.id, e); }
+      return { ok: false, status: 409, error: "Un paiement carte a déjà abouti (ou est en cours) chez Stripe. Dossier passé « à vérifier » : arbitrage manuel requis.", aVerifier: true };
+    }
+    if (pi.status !== "canceled") {
+      try { const c = await stripe.paymentIntents.cancel(a.stripe_payment_intent_id); if (c.status !== "canceled") return { ok: false, status: 502, error: "Annulation du paiement carte impossible. Réessayez." }; }
+      catch { return { ok: false, status: 502, error: "Annulation du paiement carte impossible (Stripe). Réessayez." }; }
+    }
+  }
+  if (a.stripe_setup_intent_id) {
+    let si: { status: string };
+    try { si = await stripe.setupIntents.retrieve(a.stripe_setup_intent_id); }
+    catch { return { ok: false, status: 502, error: "Vérification de l'enregistrement de carte impossible (Stripe). Réessayez." }; }
+    if (si.status !== "succeeded" && si.status !== "canceled") {
+      try { await stripe.setupIntents.cancel(a.stripe_setup_intent_id); }
+      catch { return { ok: false, status: 502, error: "Annulation de l'enregistrement de carte impossible (Stripe). Réessayez." }; }
+    }
+    // succeeded : carte enregistrée mais AUCUN débit ; l'id est effacé en base
+    // (confirm-payment ne pourra plus charger) → pas de double-paiement.
+  }
+  return { ok: true };
+}
+
+/**
+ * Encaisse des espèces sur un dossier à finaliser. Le serveur plafonne au reste dû,
+ * invalide le paiement carte en suspens (fail-closed), puis applique TOUT
+ * atomiquement (fonction SQL encaisser_a_finaliser). Idempotent par versementId.
+ * `resteEnCarte` : si le versement est PARTIEL, true = l'adhérent réglera le reste
+ * par carte (dossier reste en carte) ; false = reste en espèces (passe en especes).
+ */
+export async function encaisserSurDossierAFinaliser(
+  supabase: SupabaseClient,
+  p: { adherentId: string; versementId: string; montantEuros?: number; tout?: boolean; note?: string | null; resteEnCarte?: boolean },
+  stripeArg?: ReturnType<typeof getStripe>,
+): Promise<
+  | { ok: true; dejaTraite?: boolean; solde: boolean; resteCents: number; especesCents: number; resteMode: "especes" | "carte" }
+  | { ok: false; status: number; error: string; aVerifier?: boolean }
+> {
+  const etat = await etatAFinaliser(supabase, p.adherentId);
+  if (!etat.ok) return etat;
+  const { adherent, resteDuCents } = etat;
+  if (adherent.annule_at) return { ok: false, status: 409, error: "Dossier annulé ou arrêté." };
+  if (resteDuCents <= 0) return { ok: false, status: 409, error: "Ce dossier est déjà soldé." };
+
+  const cashCents = p.tout ? resteDuCents : eurosToCents(Number(p.montantEuros || 0));
+  if (cashCents <= 0 || cashCents > resteDuCents) {
+    return { ok: false, status: 400, error: `Montant invalide : le reste dû est de ${centsToEuros(resteDuCents).toFixed(2).replace(".", ",")} €.` };
+  }
+  const solde = cashCents >= resteDuCents;
+  const passerEspeces = solde || !p.resteEnCarte;
+
+  // Sécurité Stripe (uniquement s'il reste une intention en suspens).
+  if (adherent.stripe_payment_intent_id || adherent.stripe_setup_intent_id) {
+    const inv = await invaliderCarteEnSuspens(supabase, stripeArg ?? getStripe(), adherent);
+    if (!inv.ok) return inv;
+  }
+
+  const { data, error } = await supabase.rpc("encaisser_a_finaliser", {
+    p_adherent: p.adherentId,
+    p_versement: { id: p.versementId, montant: centsToEuros(cashCents), note: (p.note ?? "").trim().slice(0, 80) || null },
+    p_passer_especes: passerEspeces,
+  });
+  if (error) return { ok: false, status: 500, error: error.message };
+  const deja = !!(data as { deja?: boolean } | null)?.deja;
+
+  await recalculerEtatPaiement(p.adherentId, supabase);
+
+  const resteApresCents = resteDuCents - cashCents;
+  const resteMode: "especes" | "carte" = solde ? "especes" : p.resteEnCarte ? "carte" : "especes";
+  if (!deja && adherent.email) {
+    try {
+      await sendEncaissementAFinaliser({
+        email: adherent.email, prenom: adherent.prenom, mineur: estMineur(adherent.date_naissance),
+        especesEuros: centsToEuros(cashCents), dateFr: new Intl.DateTimeFormat("fr-FR").format(new Date()),
+        solde, resteEuros: centsToEuros(resteApresCents), resteMode, lienEspace: `${SITE_URL}/mon-espace`,
+      });
+    } catch (e) { console.error("[À FINALISER] mail adhérent échoué:", p.adherentId, e); }
+  }
+  return { ok: true, dejaTraite: deja, solde, resteCents: resteApresCents, especesCents: cashCents, resteMode };
 }
 
 /** Marque l'échéance liée à un PaymentIntent comme payée. */

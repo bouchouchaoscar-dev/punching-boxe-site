@@ -991,6 +991,46 @@ export async function sendEncaissementEcheancier(d: {
   return client.emails.send({ from: FROM, to: d.email, replyTo: REPLY_TO, subject: titre, html });
 }
 
+// [026] Encaissement espèces sur un dossier « paiement à finaliser ». UN SEUL mail,
+// vouvoyé, sans accord de genre, sans tiret long, sans note interne. Trois variantes :
+// soldé / reste à régler en espèces au club / reste à régler par carte (bouton espace).
+export async function sendEncaissementAFinaliser(d: {
+  email: string;
+  prenom: string;
+  mineur: boolean;
+  especesEuros: number;
+  dateFr: string; // "JJ/MM/AAAA"
+  solde: boolean;
+  resteEuros: number;
+  resteMode: "especes" | "carte";
+  lienEspace?: string | null;
+}) {
+  const client = getResend();
+  if (!client) return { skipped: true as const };
+  const salutation = d.mineur ? "Bonjour," : `Bonjour ${d.prenom},`;
+  const titre = d.solde ? "Votre inscription est réglée" : "Nous avons bien reçu votre règlement";
+  const recu = `<p style="line-height:1.6;color:#444">Nous avons bien reçu votre règlement de <strong>${euro(d.especesEuros)}</strong> en espèces le <strong>${d.dateFr}</strong>.</p>`;
+  let corps: string;
+  if (d.solde) {
+    corps = `${recu}<p style="line-height:1.6;color:#444">Votre inscription est entièrement réglée. Merci !</p>`;
+  } else if (d.resteMode === "especes") {
+    corps = `${recu}<p style="line-height:1.6;color:#444">Il vous reste <strong>${euro(d.resteEuros)}</strong> à régler en espèces auprès du club.</p>`;
+  } else {
+    const lien = d.lienEspace || `${siteUrl() ?? SITE_URL}/mon-espace`;
+    corps = `${recu}
+      <p style="line-height:1.6;color:#444">Il vous reste <strong>${euro(d.resteEuros)}</strong> à régler par carte depuis votre espace :</p>
+      ${button(lien, "Régler le reste par carte")}`;
+  }
+  const html = wrap(`
+    <h1 style="font-size:20px;margin:0 0 12px">${titre}</h1>
+    <p style="line-height:1.6;color:#444">${salutation}</p>
+    ${corps}
+    <p style="line-height:1.6;color:#444;margin-top:12px">À très bientôt au club,<br/>L'équipe ${CLUB.nomCourt}</p>
+    <p style="font-size:12px;color:#999;margin-top:22px"><a href="${unsubscribeUrl(d.email)}" style="color:#999;text-decoration:underline">Se désinscrire des communications</a></p>
+  `);
+  return client.emails.send({ from: FROM, to: d.email, replyTo: REPLY_TO, subject: titre, html });
+}
+
 // [023] Affectation sur une période — UN SEUL mail récapitulatif par prof (jamais un
 // mail par séance ; jamais pour une séance passée : l'appelant ne transmet que les
 // séances d'aujourd'hui et futures). Liste des cours + période + nombre de séances.

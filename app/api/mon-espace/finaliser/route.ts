@@ -86,9 +86,28 @@ export async function POST(request: Request) {
   const switchEspeces =
     adherent.mode_paiement === "especes" && adherent.statut_paiement === "en_attente";
 
-  // On repart d'une ardoise propre : suppression des anciennes tentatives
-  // (aucune n'est payée puisque le dossier n'est pas engagé).
-  await supabase.from("paiements").delete().eq("adherent_id", adherentId);
+  // [026] Espèces DÉJÀ encaissées (cotisation) : le paiement à finaliser porte sur
+  // le RESTE, jamais sur le total initial (sinon double paiement). On PRÉSERVE ces
+  // versements espèces et on ne supprime que les anciennes tentatives carte.
+  const fullCash = await supabase
+    .from("paiements")
+    .select("montant, statut, numero_echeance, stripe_payment_intent_id, changement_id")
+    .eq("adherent_id", adherentId)
+    .is("numero_echeance", null)
+    .is("stripe_payment_intent_id", null)
+    .eq("statut", "paye");
+  const cashRows = (fullCash.error
+    ? ((await supabase.from("paiements").select("montant, statut, numero_echeance, stripe_payment_intent_id").eq("adherent_id", adherentId).is("numero_echeance", null).is("stripe_payment_intent_id", null).eq("statut", "paye")).data ?? []).map((r) => ({ ...r, changement_id: null }))
+    : (fullCash.data ?? [])) as Record<string, unknown>[];
+  const cashCotisation = Math.round(cashRows.filter((r) => ((r.changement_id as string | null) ?? null) === null).reduce((s, r) => s + Number(r.montant || 0), 0) * 100) / 100;
+
+  // Ardoise propre pour la CARTE uniquement : on retire les placeholders d'échéance
+  // (numéro non null OU avec PaymentIntent), jamais les versements espèces.
+  await supabase
+    .from("paiements")
+    .delete()
+    .eq("adherent_id", adherentId)
+    .or("numero_echeance.not.is.null,stripe_payment_intent_id.not.is.null");
 
   // ---------- Espèces : pas de Stripe ----------
   if (mode === "especes") {
@@ -139,9 +158,14 @@ export async function POST(request: Request) {
     );
   }
 
-  // Montant FIGÉ : on réutilise le total déjà stocké (adhésion non fractionnée).
-  const total = Number(adherent.montant_total);
-  const adhesion = adherent.nouveau_membre ? TARIFS.adhesion : 0;
+  // [026] Montant à régler = RESTE dû (total figé − espèces déjà encaissées). Si des
+  // espèces ont déjà couvert tout ou partie, l'adhésion est réputée réglée en premier
+  // (adhésion carte = 0) pour ne pas la re-prélever.
+  const total = Math.round((Number(adherent.montant_total) - cashCotisation) * 100) / 100;
+  if (total <= 0) {
+    return NextResponse.json({ error: "Ce dossier est déjà soldé : aucun paiement à finaliser." }, { status: 409 });
+  }
+  const adhesion = cashCotisation > 0 ? 0 : adherent.nouveau_membre ? TARIFS.adhesion : 0;
   const fractionnable = Math.round((total - adhesion) * 100) / 100;
   const plan = planEcheances(fractionnable, adhesion, now, n);
   // Tarif libre en 2x : 2e échéance ~1 mois après, SANS dépasser la fin de la

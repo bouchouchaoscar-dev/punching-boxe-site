@@ -210,6 +210,10 @@ alter table public.decalages_echeances enable row level security;
 -- function public.modifier_echeancier(uuid, uuid, jsonb, jsonb, jsonb, uuid[], jsonb) returns jsonb
 -- revoke execute … from public, anon, authenticated ; grant execute … to service_role
 -- (réservée au serveur ; versement espèces + recalcul de l'échéancier = tout ou rien).
+-- [026] Encaissement espèces sur un dossier « paiement à finaliser » (voir migration 026) :
+-- function public.encaisser_a_finaliser(uuid, jsonb, boolean) returns jsonb
+-- revoke execute … from public, anon, authenticated ; grant execute … to service_role
+-- (versement espèces + invalidation des placeholders carte + état du dossier = atomique).
 
 -- ---------------------------------------------------------------------------
 -- 3bis) CHANGEMENTS DE FORMULE (migration 018) — historique + relances. Le

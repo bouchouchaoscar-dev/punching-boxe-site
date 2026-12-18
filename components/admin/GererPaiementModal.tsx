@@ -6,6 +6,8 @@ import { euro } from "@/lib/pricing";
 import { echeanceDecalable } from "@/lib/decalage-echeances";
 import { DecalerEcheancesModal } from "./DecalerEcheancesModal";
 import { ModifierEchoancierModal } from "./ModifierEchoancierModal";
+import { EncaisserEspecesModal } from "./EncaisserEspecesModal";
+import { estPaiementSolde } from "@/lib/paiement";
 import type { Adherent, Paiement } from "@/lib/types";
 
 // Panneau « Gérer le paiement » : découple le REMBOURSEMENT (montant, carte ou
@@ -63,6 +65,10 @@ export function GererPaiementModal({
   const [decalerOpen, setDecalerOpen] = useState(false);
   // [025] Écran unique « Modifier l'échéancier » (null = fermé ; directEncaissement ouvre sur l'encaissement).
   const [echeancierOpen, setEcheancierOpen] = useState<null | { direct: boolean }>(null);
+  // [026] Parcours « Encaisser des espèces » (dossier à finaliser / espèces / 1x).
+  const [encaisserOpen, setEncaisserOpen] = useState(false);
+  // Un encaissement espèces est proposé pour tout dossier non annulé ET non soldé.
+  const peutEncaisser = !adherent.annule_at && !estPaiementSolde(adherent);
 
   // Modification/décalage possibles uniquement s'il reste une échéance NON encaissée
   // et que le dossier n'est ni annulé ni arrêté (annule_at posé par la fin d'inscription).
@@ -148,28 +154,33 @@ export function GererPaiementModal({
           <Box label="Encaissé" value={euro(encaisse)} accent />
         </div>
 
-        {/* Échéancier : écran unique (modifier montants / encaisser espèces) + décalage rapide des dates. */}
-        {step === "choix" && peutDecaler && (
+        {/* [026] Paiement : UN SEUL bouton « Encaisser des espèces » pour tout dossier
+            non annulé avec reste dû. Il s'adapte : échéancier carte → Modifier
+            l'échéancier (encaissement) ; sinon (à finaliser / espèces / 1x) → parcours
+            espèces dédié. + décalage rapide des dates pour un échéancier carte. */}
+        {step === "choix" && peutEncaisser && (
           <div className="mt-4 rounded-xl border border-line p-3">
-            <span className="block text-sm font-semibold text-ink">Échéancier</span>
-            <span className="text-xs text-smoke">{nbDecalables} échéance(s) non encaissée(s)</span>
+            <span className="block text-sm font-semibold text-ink">Paiement</span>
             <div className="mt-2 flex flex-wrap gap-2">
-              {peutModifier && (
-                <>
-                  <button type="button" onClick={() => setEcheancierOpen({ direct: false })}
-                    className="rounded-full border border-orange px-4 py-2 text-sm font-bold text-orange hover:bg-orange-50">
-                    Modifier l&apos;échéancier
-                  </button>
-                  <button type="button" onClick={() => setEcheancierOpen({ direct: true })}
-                    className="rounded-full border border-orange px-4 py-2 text-sm font-bold text-orange hover:bg-orange-50">
-                    Encaisser des espèces
-                  </button>
-                </>
-              )}
-              <button type="button" onClick={() => setDecalerOpen(true)}
-                className="rounded-full border border-line px-4 py-2 text-sm font-semibold text-ink hover:border-orange">
-                Décaler les dates
+              <button
+                type="button"
+                onClick={() => (peutModifier ? setEcheancierOpen({ direct: true }) : setEncaisserOpen(true))}
+                className="rounded-full bg-orange px-4 py-2 text-sm font-bold text-white hover:brightness-95"
+              >
+                Encaisser des espèces
               </button>
+              {peutModifier && (
+                <button type="button" onClick={() => setEcheancierOpen({ direct: false })}
+                  className="rounded-full border border-orange px-4 py-2 text-sm font-bold text-orange hover:bg-orange-50">
+                  Modifier l&apos;échéancier
+                </button>
+              )}
+              {peutDecaler && (
+                <button type="button" onClick={() => setDecalerOpen(true)}
+                  className="rounded-full border border-line px-4 py-2 text-sm font-semibold text-ink hover:border-orange">
+                  Décaler les dates
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -291,6 +302,13 @@ export function GererPaiementModal({
           directEncaissement={echeancierOpen.direct}
           onClose={() => setEcheancierOpen(null)}
           onDone={(msg) => { setEcheancierOpen(null); onDone(msg); }}
+        />
+      )}
+      {encaisserOpen && (
+        <EncaisserEspecesModal
+          adherent={adherent}
+          onClose={() => setEncaisserOpen(false)}
+          onDone={(msg) => { setEncaisserOpen(false); onDone(msg); }}
         />
       )}
     </div>
