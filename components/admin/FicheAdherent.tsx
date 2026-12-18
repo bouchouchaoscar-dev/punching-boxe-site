@@ -32,6 +32,7 @@ import { ButtonAction } from "@/components/ui/Button";
 import { euro, formuleLabel, formuleCle, TARIFS } from "@/lib/pricing";
 import { totalDossier, detailTotalTexte } from "@/lib/total-adherent";
 import { construireHistoriquePaiements, libelleMode } from "@/lib/historique-paiements";
+import { BilanPresenceModal } from "./BilanPresenceModal";
 import { OPTION_SUPPLEMENTAIRE } from "@/lib/constants";
 import { formatDateFr } from "@/lib/tarifs";
 import { formatTelephone } from "@/lib/telephone";
@@ -1157,6 +1158,9 @@ export function FicheAdherent({ id }: { id: string }) {
             onRelancerPaiement={relancerPaiementCarte}
           />
 
+          {/* [028] Présences (bilan d'assiduité) */}
+          <BlocPresences adherentId={a.id} />
+
           {/* Historique des remboursements */}
           {remboursements.length > 0 && (
             <RemboursementsCard remboursements={remboursements} />
@@ -1942,6 +1946,40 @@ function EditableInfo({
         </>
       ) : (
         <dd className="mt-1 font-medium text-ink [overflow-wrap:anywhere]">{display}</dd>
+      )}
+    </div>
+  );
+}
+
+// [028] Bloc « Présences » de la fiche : nombre de séances sur la saison + dernière
+// venue + « Voir le détail » (ouvre le MÊME bilan que l'Historique, aucune logique
+// dupliquée). Chargement du bilan (admin) sur la saison en cours.
+function BlocPresences({ adherentId }: { adherentId: string }) {
+  const [resume, setResume] = useState<{ total: number; derniereVenue: string | null } | null>(null);
+  const [ouvert, setOuvert] = useState(false);
+  useEffect(() => {
+    fetch(`/api/admin/presence/bilan?dossier=${adherentId}`, { headers: adminAuthHeaders(), cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => { if (d.bilan) setResume({ total: d.bilan.total, derniereVenue: d.bilan.derniereVenue }); })
+      .catch(() => {});
+  }, [adherentId]);
+
+  return (
+    <div className="rounded-[1.5rem] border border-line bg-white p-5">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-xs font-bold uppercase tracking-wide text-smoke">Présences</h3>
+        <button onClick={() => setOuvert(true)} className="text-xs font-bold text-orange hover:underline">Voir le détail →</button>
+      </div>
+      {resume ? (
+        <p className="mt-2 text-sm text-ink">
+          <strong>{resume.total}</strong> séance{resume.total > 1 ? "s" : ""} cette saison
+          {resume.derniereVenue ? <> · dernière venue le {new Intl.DateTimeFormat("fr-FR").format(new Date(resume.derniereVenue))}</> : " · aucune venue"}
+        </p>
+      ) : (
+        <p className="mt-2 text-sm text-smoke">Chargement…</p>
+      )}
+      {ouvert && (
+        <BilanPresenceModal cible={{ dossierId: adherentId }} coach={false} onClose={() => setOuvert(false)} />
       )}
     </div>
   );

@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ChevronDown } from "lucide-react";
+import { RechercheHistorique, type Candidat } from "./RechercheHistorique";
+import { BilanPresenceModal } from "./BilanPresenceModal";
 import { adminAuthHeaders, getAdminRole } from "@/lib/admin-auth";
 import { CLES } from "@/lib/admin-cache";
 import { useDonneesAdmin } from "./useDonneesAdmin";
@@ -87,8 +90,29 @@ function ligneDansCat(l: Ligne, cat: Categorie): boolean {
 export function Presence() {
   const [role, setRole] = useState<string | null>(null);
   useEffect(() => setRole(getAdminRole()), []);
-  if (role === "coach") return <PresenceVue readOnly />;
+  if (role === "coach") return <PresenceCoach />;
   return <PresenceAdmin />;
+}
+
+// [028] Cible du bilan à partir d'un résultat de recherche (dossier ou essai).
+const cibleDe = (c: Candidat) => (c.essai ? { essaiId: c.id } : { dossierId: c.id });
+
+// Vue COACH : « Aujourd'hui » (lecture seule) + recherche d'un adhérent → bilan
+// d'assiduité SANS données sensibles (endpoints coach, pourCoach=true).
+function PresenceCoach() {
+  const [cible, setCible] = useState<{ dossierId?: string; essaiId?: string } | null>(null);
+  return (
+    <div className="max-w-5xl">
+      <PageHeader title="Présence" description="Qui est dans la salle et l'assiduité de chacun (lecture seule)." />
+      <div className="mt-6">
+        <RechercheHistorique coach onSelect={(c) => setCible(cibleDe(c))} />
+      </div>
+      <div className="mt-6">
+        <PresenceVue readOnly />
+      </div>
+      {cible && <BilanPresenceModal cible={cible} coach onClose={() => setCible(null)} />}
+    </div>
+  );
 }
 
 const VUES_PRESENCE = [
@@ -347,11 +371,13 @@ function LigneRow({ l, readOnly, onRetirer, onDetailEssai }: { l: Ligne; readOnl
 // HISTORIQUE (grille Planning réutilisée)
 // ---------------------------------------------------------------------------
 function VueHistorique() {
+  const router = useRouter();
   const [semaineISO, setSemaineISO] = useState(() => toISODate(lundiDeLaSemaine(new Date())));
   const [cours, setCours] = useState<Cours[]>([]);
   const [periodes, setPeriodes] = useState<PeriodeFermeture[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [seance, setSeance] = useState<{ coursId: string; date: string } | null>(null);
+  const [bilan, setBilan] = useState<{ dossierId?: string; essaiId?: string } | null>(null);
 
   useEffect(() => {
     fetch("/api/admin/planning/cours", { headers: adminAuthHeaders(), cache: "no-store" }).then((r) => r.json()).then((d) => setCours(d.cours ?? [])).catch(() => {});
@@ -366,6 +392,10 @@ function VueHistorique() {
 
   return (
     <div className="rounded-[1.5rem] border border-line bg-white p-4 sm:p-6">
+      {/* [028] Recherche d'un adhérent → bilan d'assiduité. */}
+      <div className="mb-4">
+        <RechercheHistorique coach={false} onSelect={(c) => setBilan(cibleDe(c))} />
+      </div>
       <PlanningSemaine
         semaineISO={semaineISO}
         cours={cours.filter((c) => c.actif)}
@@ -386,6 +416,14 @@ function VueHistorique() {
         }}
       />
       {seance && <SeanceModal coursId={seance.coursId} date={seance.date} onClose={() => setSeance(null)} />}
+      {bilan && (
+        <BilanPresenceModal
+          cible={bilan}
+          coach={false}
+          onClose={() => setBilan(null)}
+          onVoirFiche={bilan.dossierId ? () => router.push(`/admin/adherents/${bilan.dossierId}`) : undefined}
+        />
+      )}
     </div>
   );
 }
