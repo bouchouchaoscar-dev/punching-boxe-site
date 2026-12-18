@@ -32,7 +32,13 @@ import {
   texteIndice,
   type IndiceRecherche,
 } from "@/lib/recherche-adherent";
+import { useFiltresUrl, useScrollRestore } from "@/lib/filtres-url";
+import { FiltresChips, type Chip } from "./FiltresChips";
 import type { Adherent } from "@/lib/types";
+
+// Valeurs autorisées (validation des paramètres d'URL ; valeur inconnue → ignorée).
+const TYPE_OPTS: [string, string][] = [["all", "Tous types"], ["adulte", "Adultes"], ["jeune", "Jeunes"]];
+const EMAIL_OPTS: [string, string][] = [["all", "Tous emails"], ["invalides", "Emails invalides / vides"]];
 
 // [025] Total RÉEL affiché = cotisation (montant_total) + suppléments de changement
 // de formule actifs − remboursements. Source unique du total en liste (dérivé).
@@ -48,19 +54,33 @@ export function AdherentsTable() {
   useEffect(() => {
     refresh({ silent: true });
   }, [refresh]);
-  const [q, setQ] = useState("");
-  const [type, setType] = useState("all");
-  const [statut, setStatut] = useState<StatutFiltre>("all");
-  const [formule, setFormule] = useState("all");
-  const [emailFiltre, setEmailFiltre] = useState("all"); // all | invalides
+  // [027] Filtres + recherche persistés dans l'URL (restaurés au retour sur une fiche,
+  // par le bouton retour app/navigateur/geste mobile ; lien partagé = même vue).
+  const { valeurs, set, reset, actifs } = useFiltresUrl({
+    q: { def: "" },
+    type: { def: "all", valide: TYPE_OPTS.map(([v]) => v) },
+    statut: { def: "all", valide: STATUT_FILTRE_OPTIONS.map(([v]) => v) },
+    formule: { def: "all", valide: FORMULE_FILTRE_OPTIONS.map(([v]) => v) },
+    email: { def: "all", valide: EMAIL_OPTS.map(([v]) => v) },
+  });
+  const q = valeurs.q;
+  const type = valeurs.type;
+  const statut = valeurs.statut as StatutFiltre;
+  const formule = valeurs.formule;
+  const emailFiltre = valeurs.email;
+  // Mémorise l'URL de la liste (filtres inclus) pour le « Retour à la liste » de la
+  // fiche (le bouton retour du navigateur restaure déjà l'URL, ceci couvre le lien app).
+  useEffect(() => {
+    try { sessionStorage.setItem("retour:liste", `${window.location.pathname}${window.location.search}`); } catch { /* privé */ }
+  }, [valeurs]);
   // Création admin (tarif/durée libres) — bouton réservé à l'admin.
   const [role, setRole] = useState<string | null>(null);
   useEffect(() => setRole(getAdminRole()), []);
   const [creerOpen, setCreerOpen] = useState(false);
   const [confirmExport, setConfirmExport] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
-  const filtresActifs =
-    (type !== "all" ? 1 : 0) + (statut !== "all" ? 1 : 0) + (formule !== "all" ? 1 : 0) + (emailFiltre !== "all" ? 1 : 0);
+  // Badge « Filtres » = filtres actifs HORS recherche texte.
+  const filtresActifs = actifs.filter((k) => k !== "q").length;
   const [encaisseMap, setEncaisseMap] = useState<Record<string, number>>({});
   const [paidEcheancesMap, setPaidEcheancesMap] = useState<
     Record<string, number>
@@ -127,6 +147,18 @@ export function AdherentsTable() {
     });
     return { filtered, indices };
   }, [adherents, q, type, statut, formule, emailFiltre, champsMap]);
+
+  // [027] Position de défilement restaurée au retour (une fois la liste peinte).
+  useScrollRestore(!loading && filtered.length > 0);
+
+  // [027] Puces des filtres actifs (libellés = options existantes).
+  const labelDe = (opts: readonly [string, string][], v: string) => opts.find(([val]) => val === v)?.[1] ?? v;
+  const chips: Chip[] = [];
+  if (q.trim()) chips.push({ cle: "q", label: `Recherche : ${q.trim()}`, onRetirer: () => set("q", "") });
+  if (type !== "all") chips.push({ cle: "type", label: labelDe(TYPE_OPTS, type), onRetirer: () => set("type", "all") });
+  if (statut !== "all") chips.push({ cle: "statut", label: labelDe(STATUT_FILTRE_OPTIONS, statut), onRetirer: () => set("statut", "all") });
+  if (formule !== "all") chips.push({ cle: "formule", label: labelDe(FORMULE_FILTRE_OPTIONS, formule), onRetirer: () => set("formule", "all") });
+  if (emailFiltre !== "all") chips.push({ cle: "email", label: labelDe(EMAIL_OPTS, emailFiltre), onRetirer: () => set("email", "all") });
 
   // [P1] Le clic n'encaisse plus en un geste : il ouvre une modale (Tout encaisser /
   // Encaisser une partie), via le composant partagé et la même route admin.
@@ -247,21 +279,19 @@ export function AdherentsTable() {
       <FiltresBar
         className="mt-6"
         q={q}
-        onQ={setQ}
+        onQ={(v) => set("q", v)}
         placeholder="Nom, prénom, adresse ou email"
         activeCount={filtresActifs}
-        onReset={() => {
-          setType("all");
-          setStatut("all");
-          setFormule("all");
-          setEmailFiltre("all");
-        }}
+        onReset={reset}
       >
-        <Select value={type} onChange={setType} options={[["all", "Tous types"], ["adulte", "Adultes"], ["jeune", "Jeunes"]]} />
-        <Select value={statut} onChange={(v) => setStatut(v as StatutFiltre)} options={STATUT_FILTRE_OPTIONS} />
-        <Select value={formule} onChange={setFormule} options={FORMULE_FILTRE_OPTIONS} />
-        <Select value={emailFiltre} onChange={setEmailFiltre} options={[["all", "Tous emails"], ["invalides", "Emails invalides / vides"]]} />
+        <Select value={type} onChange={(v) => set("type", v)} options={TYPE_OPTS} />
+        <Select value={statut} onChange={(v) => set("statut", v)} options={STATUT_FILTRE_OPTIONS} />
+        <Select value={formule} onChange={(v) => set("formule", v)} options={FORMULE_FILTRE_OPTIONS} />
+        <Select value={emailFiltre} onChange={(v) => set("email", v)} options={EMAIL_OPTS} />
       </FiltresBar>
+
+      {/* [027] Puces des filtres actifs (le panneau peut rester fermé). */}
+      <FiltresChips chips={chips} onToutEffacer={reset} />
 
       {error && (
         <div className="mt-6 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">

@@ -113,6 +113,15 @@ const MOTIFS_PHOTO = [
 
 export function FicheAdherent({ id }: { id: string }) {
   const router = useRouter();
+  // [027] « Retour à la liste » revient à la liste FILTRÉE d'où l'on vient (URL
+  // mémorisée par la liste). Défaut non filtré ; lu après montage (anti-mismatch).
+  const [retourHref, setRetourHref] = useState("/admin/adherents");
+  useEffect(() => {
+    try {
+      const r = sessionStorage.getItem("retour:liste");
+      if (r && (r.startsWith("/admin/adherents") || r.startsWith("/admin/trombinoscope"))) setRetourHref(r);
+    } catch { /* privé */ }
+  }, []);
   // Rôle client : la suppression est réservée à l'admin (jamais coach).
   const [role, setRole] = useState<string | null>(null);
   useEffect(() => setRole(getAdminRole()), []);
@@ -519,7 +528,7 @@ export function FicheAdherent({ id }: { id: string }) {
       <div className="rounded-xl bg-amber-50 p-6 text-amber-800">
         {error || "Adhérent introuvable."}
         <div className="mt-4">
-          <Link href="/admin/adherents" className="font-bold text-orange">
+          <Link href={retourHref} className="font-bold text-orange">
             ← Retour à la liste
           </Link>
         </div>
@@ -578,7 +587,7 @@ export function FicheAdherent({ id }: { id: string }) {
   return (
     <div>
       <Link
-        href="/admin/adherents"
+        href={retourHref}
         className="text-sm font-semibold text-smoke hover:text-ink"
       >
         ← Tous les adhérents

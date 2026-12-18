@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
   Area,
@@ -351,18 +352,21 @@ function SaisonNative({ data }: { data: NatifData }) {
           label="Paiement à finaliser"
           value={String(data.aFinaliser)}
           warn
+          href="/admin/adherents?statut=a_finaliser"
           tooltip={<DetailList items={data.listeAFinaliser} />}
         />
         <Kpi
           label="En attente espèces"
           value={String(data.attenteEspeces)}
           warn
+          href="/admin/adherents?statut=attente_especes"
           tooltip={<DetailList items={data.listeEspeces} />}
         />
         <Kpi
           label="⚠️ Échecs paiement"
           value={String(data.echecs)}
           danger
+          href="/admin/adherents?statut=echec"
           tooltip={<DetailList items={data.listeEchecs} />}
         />
         <Kpi label="Formule Boxe" value={String(data.formuleBoxe)} />
@@ -576,6 +580,7 @@ function Kpi({
   warn,
   danger,
   tooltip,
+  href,
 }: {
   label: string;
   value: string;
@@ -583,6 +588,7 @@ function Kpi({
   warn?: boolean;
   danger?: boolean;
   tooltip?: ReactNode;
+  href?: string; // [027] lien vers la liste adhérents filtrée (même mécanisme d'URL)
 }) {
   const card = (
     <div
@@ -606,8 +612,10 @@ function Kpi({
       </p>
     </div>
   );
+  // [027] Lien optionnel vers la liste filtrée (ouvre la même vue via l'URL).
+  const inner = href ? <Link href={href} className="block h-full">{card}</Link> : card;
   // Infobulle (survol desktop / tap mobile) uniquement si un détail est fourni.
-  return tooltip ? <InfoTooltip content={tooltip}>{card}</InfoTooltip> : card;
+  return tooltip ? <InfoTooltip content={tooltip}>{inner}</InfoTooltip> : inner;
 }
 
 // Détail nom + montant par personne (+ total) pour les infobulles KPI. `date`

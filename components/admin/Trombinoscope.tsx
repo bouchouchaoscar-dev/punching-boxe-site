@@ -6,6 +6,8 @@ import { FileText } from "lucide-react";
 import { useSaisonAdmin } from "./SaisonContext";
 import { PageHeader } from "./PageHeader";
 import { FiltresBar } from "./FiltresBar";
+import { FiltresChips, type Chip } from "./FiltresChips";
+import { useFiltresUrl, useScrollRestore } from "@/lib/filtres-url";
 import { IconButton } from "@/components/ui/IconButton";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { adminAuthHeaders, getAdminRole } from "@/lib/admin-auth";
@@ -140,11 +142,21 @@ export function Trombinoscope() {
   const [exporting, setExporting] = useState(false);
   const [confirmExport, setConfirmExport] = useState(false);
 
-  // Filtres combinables.
-  const [q, setQ] = useState("");
-  const [type, setType] = useState("all"); // all | jeune | adulte
-  const [statut, setStatut] = useState<StatutFiltre>("all"); // options partagées
-  const [formule, setFormule] = useState("all"); // all | boxe | boxe_prepa | savate_prepa
+  // [027] Filtres combinables, persistés dans l'URL (restaurés au retour). Même pour
+  // le coach : ses propres filtres (sur ses propres données), jamais d'autres champs.
+  const { valeurs, set, reset, actifs: actifsFiltres } = useFiltresUrl({
+    q: { def: "" },
+    type: { def: "all", valide: ["all", "adulte", "jeune"] },
+    statut: { def: "all", valide: STATUT_FILTRE_OPTIONS.map(([v]) => v) },
+    formule: { def: "all", valide: FORMULE_FILTRE_OPTIONS.map(([v]) => v) },
+  });
+  const q = valeurs.q;
+  const type = valeurs.type;
+  const statut = valeurs.statut as StatutFiltre;
+  const formule = valeurs.formule;
+  useEffect(() => {
+    try { sessionStorage.setItem("retour:liste", `${window.location.pathname}${window.location.search}`); } catch { /* privé */ }
+  }, [valeurs]);
 
   // Données coach — chargées UNIQUEMENT en mode coach, depuis l'endpoint
   // minimal. La vue coach n'appelle jamais /api/adherents ni useSaisonAdmin()
@@ -210,6 +222,15 @@ export function Trombinoscope() {
     return out;
   }, [actifs, type, formule, statut, q, isCoach, champsMap]);
 
+  // [027] Position restaurée au retour + puces des filtres actifs.
+  useScrollRestore(!loading && filtres.length > 0);
+  const labelDe = (opts: readonly [string, string][], v: string) => opts.find(([val]) => val === v)?.[1] ?? v;
+  const chips: Chip[] = [];
+  if (q.trim()) chips.push({ cle: "q", label: `Recherche : ${q.trim()}`, onRetirer: () => set("q", "") });
+  if (type !== "all") chips.push({ cle: "type", label: labelDe([["adulte", "Adultes"], ["jeune", "Jeunes"]], type), onRetirer: () => set("type", "all") });
+  if (statut !== "all") chips.push({ cle: "statut", label: labelDe(STATUT_FILTRE_OPTIONS, statut), onRetirer: () => set("statut", "all") });
+  if (formule !== "all") chips.push({ cle: "formule", label: labelDe(FORMULE_FILTRE_OPTIONS, formule), onRetirer: () => set("formule", "all") });
+
   async function exportPdf() {
     setExporting(true);
     try {
@@ -243,8 +264,7 @@ export function Trombinoscope() {
 
   const selCls =
     "w-full rounded-full border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-orange";
-  const filtresActifs =
-    (type !== "all" ? 1 : 0) + (statut !== "all" ? 1 : 0) + (formule !== "all" ? 1 : 0);
+  const filtresActifs = actifsFiltres.filter((k) => k !== "q").length;
 
   return (
     <div>
@@ -291,28 +311,24 @@ export function Trombinoscope() {
       <FiltresBar
         className="mt-5"
         q={q}
-        onQ={setQ}
+        onQ={(v) => set("q", v)}
         placeholder={isCoach ? "Rechercher un nom…" : "Nom, prénom, adresse ou email"}
         activeCount={filtresActifs}
-        onReset={() => {
-          setType("all");
-          setStatut("all");
-          setFormule("all");
-        }}
+        onReset={reset}
       >
-        <select value={type} onChange={(e) => setType(e.target.value)} className={selCls}>
+        <select value={type} onChange={(e) => set("type", e.target.value)} className={selCls}>
           <option value="all">Tous types</option>
           <option value="adulte">Adultes</option>
           <option value="jeune">Jeunes</option>
         </select>
-        <select value={statut} onChange={(e) => setStatut(e.target.value as StatutFiltre)} className={selCls}>
+        <select value={statut} onChange={(e) => set("statut", e.target.value)} className={selCls}>
           {STATUT_FILTRE_OPTIONS.map(([v, l]) => (
             <option key={v} value={v}>
               {l}
             </option>
           ))}
         </select>
-        <select value={formule} onChange={(e) => setFormule(e.target.value)} className={selCls}>
+        <select value={formule} onChange={(e) => set("formule", e.target.value)} className={selCls}>
           {FORMULE_FILTRE_OPTIONS.map(([v, l]) => (
             <option key={v} value={v}>
               {l}
@@ -320,6 +336,9 @@ export function Trombinoscope() {
           ))}
         </select>
       </FiltresBar>
+
+      {/* [027] Puces des filtres actifs. */}
+      <FiltresChips chips={chips} onToutEffacer={reset} />
 
       {/* [025] Légende des couleurs (pastille) — même sémantique admin ↔ coach. */}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-smoke">
