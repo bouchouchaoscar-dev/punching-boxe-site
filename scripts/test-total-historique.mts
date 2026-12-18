@@ -1,7 +1,7 @@
 // [025] Couleur coach = couleur admin (supplément inclus), total dérivé, historique.
 // Exécuter : npx tsx scripts/test-total-historique.mts
 import { readFileSync } from "node:fs";
-import { statutTrombi } from "../lib/paiement";
+import { statutTrombi, STATUT_TROMBI_CHAMPS } from "../lib/paiement";
 import { totalDossier, supplementsActifs, detailTotalTexte } from "../lib/total-adherent";
 import { construireHistoriquePaiements } from "../lib/historique-paiements";
 import { euro } from "../lib/pricing";
@@ -11,8 +11,8 @@ const check = (l: string, c: boolean, g?: unknown) => {
   if (c) { ok++; console.log(`  ✓ ${l}`); }
   else { ko++; console.log(`  ✗ ${l}` + (g !== undefined ? `  → ${JSON.stringify(g)}` : "")); }
 };
-const base = { mode_paiement: "stripe_1x", nb_echeances: 1, echeances_payees: 1, engage_at: "x", annule_at: null, paiement_a_verifier: false } as const;
-const st = (o: Record<string, unknown>) => statutTrombi({ ...base, ...o } as Parameters<typeof statutTrombi>[0]);
+const base = { mode_paiement: "stripe_1x", nb_echeances: 1, echeances_payees: 1, annule_at: null, paiement_a_verifier: false };
+const st = (o: Record<string, unknown>) => statutTrombi({ ...base, ...o } as unknown as Parameters<typeof statutTrombi>[0]);
 
 console.log("\n== statutTrombi : supplément inclus (règle la plus défavorable) ==");
 // Cotisation soldée (verte) MAIS supplément non réglé → couleur défavorable.
@@ -21,7 +21,7 @@ check("supplément espèces en attente → ORANGE", st({ statut_paiement: "paye"
 check("supplément réglé (null) → VERT (cotisation soldée)", st({ statut_paiement: "paye", supplement_statut: null }).couleur === "vert");
 check("échec de prélèvement → ROUGE", st({ statut_paiement: "echec_paiement", supplement_statut: null }).couleur === "rouge");
 check("à vérifier → ORANGE", st({ statut_paiement: "paye", paiement_a_verifier: true, supplement_statut: null }).couleur === "orange");
-check("espèces en attente (cotisation) → ORANGE", st({ statut_paiement: "en_attente", mode_paiement: "especes", echeances_payees: 0, engage_at: null, supplement_statut: null }).couleur === "orange");
+check("espèces en attente (cotisation) → ORANGE", st({ statut_paiement: "en_attente", mode_paiement: "especes", echeances_payees: 0, supplement_statut: null }).couleur === "orange");
 // Coach reçoit EXACTEMENT ce calcul : même entrée → même sortie que l'admin.
 check("coach = admin (même fonction, même entrée)", st({ statut_paiement: "paye", supplement_statut: "a_regler" }).code === st({ statut_paiement: "paye", supplement_statut: "a_regler" }).code);
 
@@ -31,6 +31,18 @@ check("COLS_TROMBI inclut supplement_statut", trombiSrv.includes("supplement_sta
 check("COLS_TROMBI inclut paiement_a_verifier", trombiSrv.includes("paiement_a_verifier"));
 const bloc = trombiSrv.slice(trombiSrv.indexOf("export function toMembrePublic"), trombiSrv.indexOf("export function toMembrePublic") + 500);
 check("toMembrePublic n'expose aucun montant", !/montant/i.test(bloc));
+
+console.log("\n== GARDE-FOU : COLS_TROMBI contient TOUS les champs lus par statutTrombi ==");
+// Extrait la chaîne COLS_TROMBI et vérifie qu'elle couvre STATUT_TROMBI_CHAMPS.
+// Si un critère est ajouté à statutTrombi (donc à STATUT_TROMBI_CHAMPS, imposé par
+// le compilateur) sans l'ajouter au chargement coach, ce test ÉCHOUE → plus de
+// « coach vert » silencieux.
+const colsMatch = /COLS_TROMBI\s*=\s*\n?\s*"([^"]+)"/.exec(trombiSrv);
+check("COLS_TROMBI trouvé dans trombi-server", !!colsMatch, trombiSrv.slice(trombiSrv.indexOf("COLS_TROMBI"), trombiSrv.indexOf("COLS_TROMBI") + 60));
+const colsChamps = (colsMatch?.[1] ?? "").split(",").map((s) => s.trim());
+for (const champ of STATUT_TROMBI_CHAMPS) {
+  check(`COLS_TROMBI charge « ${champ} » (lu par statutTrombi)`, colsChamps.includes(champ), colsChamps);
+}
 
 console.log("\n== Total dérivé (source unique) ==");
 const chBoxePrepa = { ancienne_formule: "boxe", nouvelle_formule: "boxe_prepa", montant_cents: 7000, mode_reglement: "carte", statut: "actif" };
@@ -50,13 +62,20 @@ const histSeb = construireHistoriquePaiements({
     { id: "p2", montant: 70, statut: "paye", numero_echeance: null, changement_id: null, stripe_payment_intent_id: "pi2", date_paiement: "2026-12-17T18:06:20Z" },
     { id: "p1", montant: 460, statut: "paye", numero_echeance: 1, stripe_payment_intent_id: "pi1", date_paiement: "2026-09-22T18:07:35Z" },
   ],
-  changements: [{ id: "ch", ancienne_formule: "boxe", nouvelle_formule: "boxe_prepa", paiement_id: "p2" }],
+  // Changement du 16/10 (après la cotisation du 22/09) : ancienne = boxe.
+  changements: [{ id: "ch", ancienne_formule: "boxe", nouvelle_formule: "boxe_prepa", paiement_id: "p2", created_at: "2026-10-16T18:23:32Z" }],
   nbEcheances: 1,
-  libelleFormule: "Boxe française + Prépa",
+  formuleActuelle: "boxe_prepa", // formule ACTUELLE (ne doit PAS être utilisée pour le 22/09)
 });
 check("2 lignes, triées par date (cotisation puis supplément)", histSeb.length === 2 && histSeb[0].date!.startsWith("2026-09") && histSeb[1].date!.startsWith("2026-12"), histSeb.map((h) => h.libelle));
-check("1re ligne = Cotisation (carte, 460)", histSeb[0].libelle.startsWith("Cotisation") && histSeb[0].montantEuros === 460 && histSeb[0].mode === "carte");
+// La cotisation du 22/09 doit refléter la formule EN VIGUEUR à cette date (Boxe
+// française seule), PAS la formule actuelle (Boxe + Prépa).
+check("1re ligne = « Cotisation Boxe française » (formule à la date, pas actuelle)", histSeb[0].libelle === "Cotisation Boxe Française" && !/[Pp]répa/.test(histSeb[0].libelle), histSeb[0].libelle);
+check("1re ligne : carte, 460 €", histSeb[0].montantEuros === 460 && histSeb[0].mode === "carte");
 check("2e ligne = Supplément dérivé (carte, 70)", histSeb[1].libelle.startsWith("Supplément : ajout de") && histSeb[1].montantEuros === 70);
+// Sans changement postérieur → on retombe sur la formule actuelle.
+const histSansChg = construireHistoriquePaiements({ paiements: [{ id: "p1", montant: 460, statut: "paye", numero_echeance: 1, stripe_payment_intent_id: "pi1", date_paiement: "2026-09-22" }], changements: [], nbEcheances: 1, formuleActuelle: "boxe_prepa" });
+check("aucun changement postérieur → formule actuelle", histSansChg[0].libelle === "Cotisation Boxe Française + Prépa", histSansChg[0].libelle);
 
 console.log("\n== Historique : fractionné, espèces, remboursement ==");
 const histFrac = construireHistoriquePaiements({
@@ -67,7 +86,7 @@ const histFrac = construireHistoriquePaiements({
   ],
   changements: [],
   nbEcheances: 4,
-  libelleFormule: "Boxe française",
+  formuleActuelle: "boxe",
 });
 check("échéance fractionnée → « Échéance k/N »", histFrac[0].libelle === "Échéance 1/4" && histFrac[0].mode === "carte_nx");
 check("versement sans carte → « Versement espèces »", histFrac.some((h) => h.libelle === "Versement espèces" && h.mode === "especes"));

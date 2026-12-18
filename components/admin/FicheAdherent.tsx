@@ -29,7 +29,7 @@ type ChangementLigne = {
 import { adminAuthHeaders, getAdminRole } from "@/lib/admin-auth";
 import { EncaissementEspeces } from "./EncaissementEspeces";
 import { ButtonAction } from "@/components/ui/Button";
-import { euro, formuleLabel, TARIFS } from "@/lib/pricing";
+import { euro, formuleLabel, formuleCle, TARIFS } from "@/lib/pricing";
 import { totalDossier, detailTotalTexte } from "@/lib/total-adherent";
 import { construireHistoriquePaiements, libelleMode } from "@/lib/historique-paiements";
 import { OPTION_SUPPLEMENTAIRE } from "@/lib/constants";
@@ -1507,7 +1507,7 @@ function PaiementsCard({
     paiements,
     changements,
     nbEcheances: adherent.nb_echeances || 1,
-    libelleFormule: formuleLabel(adherent.package, adherent.option_prepa_physique),
+    formuleActuelle: formuleCle(adherent.package, adherent.option_prepa_physique),
   });
   const dateHisto = (iso: string | null) => (iso ? new Intl.DateTimeFormat("fr-FR").format(new Date(iso)) : "—");
   // Dossier « à finaliser » (SOURCE UNIQUE statutTrombi) : cible de la relance

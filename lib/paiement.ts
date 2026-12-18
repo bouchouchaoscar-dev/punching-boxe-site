@@ -104,17 +104,22 @@ export type TrombiStatut = {
   label: string;
 };
 
-type StatutTrombiInput = Pick<
-  Adherent,
-  | "statut_paiement"
-  | "mode_paiement"
-  | "nb_echeances"
-  | "echeances_payees"
-  | "engage_at"
-  | "annule_at"
-  | "paiement_a_verifier"
-  | "supplement_statut"
->;
+// Colonnes `adherents` dont dépend statutTrombi — SOURCE UNIQUE. Le type d'entrée
+// en dérive : si on lit un NOUVEAU champ dans statutTrombi sans l'ajouter ici, le
+// compilateur échoue (propriété absente du Pick). Et un test vérifie que le
+// chargement coach (COLS_TROMBI) contient TOUS ces champs → le bug « coach vert »
+// (champ lu mais non chargé) ne peut plus revenir silencieusement.
+export const STATUT_TROMBI_CHAMPS = [
+  "statut_paiement",
+  "mode_paiement",
+  "nb_echeances",
+  "echeances_payees",
+  "annule_at",
+  "paiement_a_verifier",
+  "supplement_statut",
+] as const;
+
+type StatutTrombiInput = Pick<Adherent, (typeof STATUT_TROMBI_CHAMPS)[number]>;
 
 export function statutTrombi(a: StatutTrombiInput): TrombiStatut {
   const base = statutTrombiBase(a);
