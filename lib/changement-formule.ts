@@ -90,6 +90,19 @@ export function phrasesChangementDisciplines(diff: DiffDisciplines): string[] {
   return out;
 }
 
+// [025] Libellé LISIBLE du supplément, DÉRIVÉ de la différence de disciplines (jamais
+// écrit à la main) : « ajout de la boxe française », « ajout de la savate et la
+// préparation physique », éventuellement « …, retrait de … ». Toutes les disciplines
+// du club sont féminines (la boxe, la savate, la préparation) → article « la ».
+export function libelleSupplement(ancienne: FormuleCle, nouvelle: FormuleCle): string {
+  const diff = diffDisciplines(ancienne, nouvelle);
+  const avecArticle = (xs: string[]) => joindre(xs.map((d) => `la ${minusc(d)}`));
+  const bits: string[] = [];
+  if (diff.ajoutees.length) bits.push(`ajout de ${avecArticle(diff.ajoutees)}`);
+  if (diff.retirees.length) bits.push(`retrait de ${avecArticle(diff.retirees)}`);
+  return bits.join(", ") || "changement de formule";
+}
+
 // Variante COURTE pour l'admin / l'historique (ex. « + boxe française, − savate »).
 export function resumeChangementDisciplines(diff: DiffDisciplines): string {
   const bits: string[] = [];

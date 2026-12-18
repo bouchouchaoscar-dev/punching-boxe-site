@@ -241,7 +241,7 @@ check("relances : claim idempotent (.is(col, null))", cron.includes(".is(col, nu
 check("relances : exclusions (invalides/désinscrits/bounces)", cron.includes("estEmailValide(email)") && cron.includes("exclusions.has(email)"));
 
 const facture = read("lib/pdf/facture-gen.tsx");
-check("facture : ligne supplément « option préparation physique, ajoutée le »", facture.includes("Option préparation physique, ajoutée le"));
+check("facture : ligne supplément au libellé DÉRIVÉ (libelleSupplement, jamais écrit à la main)", facture.includes("libelleSupplement(") && facture.includes("Supplément — "));
 check("facture : suppléments encaissés inclus au total réglé", facture.includes("regleAJour + supEncaisse"));
 
 // UI : espace adhérent + admin.

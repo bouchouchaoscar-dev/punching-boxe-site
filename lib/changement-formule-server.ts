@@ -300,6 +300,31 @@ export type InfoResteChangement = {
   cas: "a" | "b";
   resteEuros: number; // exact, recalculé serveur
 };
+// [025] Total des SUPPLÉMENTS SÉPARÉS ACTIFS (cas b, hors offerts/annulés),
+// PAYÉS INCLUS, par dossier — pour le TOTAL dérivé affiché partout (liste, espace).
+// Différent de chargerSupplementsParDossier qui ne renvoie que le reste DÛ.
+export async function chargerSupplementsTotalParDossier(
+  supabase: SupabaseClient,
+  dossierIds: string[],
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!dossierIds.length) return out;
+  const { data: chs, error } = await supabase
+    .from("changements_formule")
+    .select("dossier_id, montant_cents, mode_reglement, statut")
+    .in("dossier_id", dossierIds)
+    .eq("statut", "actif");
+  if (error || !chs) return out;
+  for (const c of chs) {
+    const m = c.mode_reglement as string | null;
+    const cents = Math.round(Number(c.montant_cents || 0));
+    if (cents <= 0 || !(m === "a_regler" || m === "especes" || m === "carte")) continue;
+    const k = c.dossier_id as string;
+    out.set(k, Math.round(((out.get(k) ?? 0) + cents / 100) * 100) / 100);
+  }
+  return out;
+}
+
 export async function infoResteChangement(
   supabase: SupabaseClient,
   adherentId: string,

@@ -24,11 +24,14 @@ type ChangementLigne = {
   created_by: string | null;
   motif: string | null;
   created_at: string;
+  paiement_id?: string | null;
 };
 import { adminAuthHeaders, getAdminRole } from "@/lib/admin-auth";
 import { EncaissementEspeces } from "./EncaissementEspeces";
 import { ButtonAction } from "@/components/ui/Button";
 import { euro, formuleLabel, TARIFS } from "@/lib/pricing";
+import { totalDossier, detailTotalTexte } from "@/lib/total-adherent";
+import { construireHistoriquePaiements, libelleMode } from "@/lib/historique-paiements";
 import { OPTION_SUPPLEMENTAIRE } from "@/lib/constants";
 import { formatDateFr } from "@/lib/tarifs";
 import { formatTelephone } from "@/lib/telephone";
@@ -552,6 +555,14 @@ export function FicheAdherent({ id }: { id: string }) {
 
   const isAdmin = role === "admin";
 
+  // [025] Total RÉEL dérivé (source unique) : cotisation + suppléments actifs
+  // (cas b, hors offerts) − remboursements. montant_total stocké reste la cotisation.
+  const detailTotal = totalDossier({
+    cotisation: Number(a.montant_total || 0),
+    changements: changements as unknown as Parameters<typeof totalDossier>[0]["changements"],
+    remboursements: Number(a.montant_rembourse || 0),
+  });
+
   // Filet "ancien adhérent" : n'agit QUE si rien encaissé et non engagé (miroir
   // du garde-fou serveur, fail-safe). Sinon bouton grisé → passer par un
   // remboursement. Montant après bascule (affichage seul ; serveur autoritaire).
@@ -707,12 +718,21 @@ export function FicheAdherent({ id }: { id: string }) {
               Paiement
             </h3>
             <p className="font-display mt-2 text-3xl font-black text-orange">
-              {euro(a.montant_total)}
+              {euro(detailTotal.total)}
             </p>
+            {detailTotal.supplements.length > 0 && (
+              <p className="mt-1 text-xs text-smoke">
+                {detailTotalTexte(detailTotal, euro)}
+              </p>
+            )}
             <p className="mt-1 text-sm text-smoke">
-              {a.mode_paiement
-                ? (MODE_LABEL[a.mode_paiement] ?? a.mode_paiement)
-                : "Mode à choisir au paiement"}
+              {a.mode_paiement === "especes"
+                ? MODE_LABEL.especes
+                : a.nb_echeances > 1
+                  ? `Carte — ${a.nb_echeances} fois`
+                  : a.mode_paiement
+                    ? (MODE_LABEL[a.mode_paiement] ?? a.mode_paiement)
+                    : "Mode à choisir au paiement"}
             </p>
             {/* [020] Affiché pour TOUT dossier espèces non annulé — y compris soldé
                 (confirme_especes) : le récap « Soldé » + l'historique des versements
@@ -1121,6 +1141,7 @@ export function FicheAdherent({ id }: { id: string }) {
           <PaiementsCard
             adherent={a}
             paiements={paiements}
+            changements={changements}
             relancing={relancing}
             onRelance={relancerPaiement}
             relancePaiementBusy={relancePaiement}
@@ -1466,6 +1487,7 @@ export function FicheAdherent({ id }: { id: string }) {
 function PaiementsCard({
   adherent,
   paiements,
+  changements,
   relancing,
   onRelance,
   relancePaiementBusy,
@@ -1473,11 +1495,21 @@ function PaiementsCard({
 }: {
   adherent: Adherent;
   paiements: Paiement[];
+  changements: ChangementLigne[];
   relancing: boolean;
   onRelance: () => void;
   relancePaiementBusy: boolean;
   onRelancerPaiement: () => void;
 }) {
+  // [025] Historique des ENCAISSEMENTS (une ligne par paiement, libellé dérivé) —
+  // source unique, triée par date. Le supplément apparaît avec sa vraie date.
+  const historique = construireHistoriquePaiements({
+    paiements,
+    changements,
+    nbEcheances: adherent.nb_echeances || 1,
+    libelleFormule: formuleLabel(adherent.package, adherent.option_prepa_physique),
+  });
+  const dateHisto = (iso: string | null) => (iso ? new Intl.DateTimeFormat("fr-FR").format(new Date(iso)) : "—");
   // Dossier « à finaliser » (SOURCE UNIQUE statutTrombi) : cible de la relance
   // manuelle. Couvre la carte non finalisée ET le dossier sans mode de paiement
   // choisi (créé par l'admin). Espèces / payés / échecs / engagés → exclus.
@@ -1588,6 +1620,26 @@ function PaiementsCard({
         <Stat label="Remboursé" value={euro(rembourse)} />
         <Stat label="Encaissé" value={euro(encaisse)} accent />
       </div>
+
+      {/* [025] Historique des encaissements : une ligne par paiement, triée par
+          date, libellé dérivé (cotisation / échéance k/N / versement espèces /
+          supplément : ajout de … / remboursement). */}
+      {historique.length > 0 && (
+        <div className="mt-5">
+          <h4 className="text-xs font-bold uppercase tracking-wide text-smoke">Historique des encaissements</h4>
+          <ul className="mt-2 divide-y divide-line rounded-xl border border-line">
+            {historique.map((h, i) => (
+              <li key={i} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                <span className="min-w-0">
+                  <span className={`font-semibold ${h.remboursement ? "text-red-700" : "text-ink"}`}>{h.libelle}</span>
+                  <span className="block text-xs text-smoke">{dateHisto(h.date)} · {libelleMode(h.mode)}</span>
+                </span>
+                <span className={`shrink-0 font-semibold ${h.remboursement ? "text-red-700" : "text-ink"}`}>{euro(h.montantEuros)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {echeances.length > 0 ? (
         <div className="mt-5 overflow-x-auto">

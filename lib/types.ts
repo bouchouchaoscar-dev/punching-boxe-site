@@ -40,6 +40,9 @@ export interface Adherent {
   // [020] Reste dû en espèces de la COTISATION (montant_total - déjà encaissé) —
   // dérivé, attaché par /api/adherents pour le « dû » du tableau de bord.
   reste_du_especes?: number | null;
+  // [025] Total des suppléments de changement de formule ACTIFS (cas b, payés
+  // inclus) — dérivé. Sert au TOTAL affiché (cotisation + suppléments − remboursements).
+  supplements_total?: number | null;
   // [018/020] Récap du supplément en cours (attaché par /api/mon-espace) : montant
   // dû, déjà encaissé, reste + statut ('a_regler' | 'especes_attente' | 'carte_attente').
   supplement?: { montantEuros: number; dejaEncaisse: number; reste: number; statut: "a_regler" | "especes_attente" | "carte_attente" } | null;

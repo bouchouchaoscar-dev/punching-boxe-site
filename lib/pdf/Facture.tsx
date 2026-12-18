@@ -97,6 +97,9 @@ const s = StyleSheet.create({
 export function FactureDoc({ data }: { data: FactureData }) {
   const titre = data.solde ? "Facture acquittée" : "Attestation de paiement";
   const nomComplet = formaterNomComplet(data.prenom, data.nom);
+  // [025] Total RÉEL = cotisation (montantTotal) + suppléments de changement de
+  // formule. Sert de dénominateur partout (jamais la cotisation seule).
+  const totalReel = data.montantTotal + (data.supplements ?? []).reduce((a, b) => a + b.montant, 0);
 
   return (
     <Document title={`${titre} — ${nomComplet}`} author={CLUB.nom}>
@@ -114,7 +117,7 @@ export function FactureDoc({ data }: { data: FactureData }) {
           et{" "}
           {data.solde
             ? "s'est acquitté(e) de la totalité des sommes dues, réparties comme suit :"
-            : `s'est acquitté(e) à ce jour de ${euro(data.regleAJour)} sur un total de ${euro(data.montantTotal)}, selon le détail ci-dessous :`}
+            : `s'est acquitté(e) à ce jour de ${euro(data.regleAJour)} sur un total de ${euro(totalReel)}, selon le détail ci-dessous :`}
         </Text>
 
         {/* Ventilation */}
@@ -193,7 +196,7 @@ export function FactureDoc({ data }: { data: FactureData }) {
             <View style={s.total}>
               <Text style={s.totalLabel}>Réglé à ce jour</Text>
               <Text style={s.totalVal}>
-                {euro(data.regleAJour)} / {euro(data.montantTotal)}
+                {euro(data.regleAJour)} / {euro(totalReel)}
               </Text>
             </View>
           </View>

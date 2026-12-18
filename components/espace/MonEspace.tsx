@@ -540,7 +540,10 @@ export function MonEspace() {
                             }
                           />
                         )}
-                        <Line label="Montant total" value={euro(a.montant_total)} />
+                        <Line
+                          label="Montant total"
+                          value={euro(Math.round(((a.montant_total || 0) + (a.supplements_total || 0) - (a.montant_rembourse || 0)) * 100) / 100)}
+                        />
                         <Line
                           label="Mode de paiement"
                           value={

@@ -321,6 +321,13 @@ export function Trombinoscope() {
         </select>
       </FiltresBar>
 
+      {/* [025] Légende des couleurs (pastille) — même sémantique admin ↔ coach. */}
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-smoke">
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-green-500" /> Payé</span>
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-orange" /> En attente / à vérifier</span>
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-red-500" /> À régler / échec</span>
+      </div>
+
       {loading ? (
         <div className="mt-10 flex justify-center">
           <span className="h-8 w-8 animate-spin rounded-full border-2 border-ink/20 border-t-orange" />

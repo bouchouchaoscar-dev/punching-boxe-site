@@ -97,8 +97,12 @@ export function toMembrePublic(a: Adherent, photo: string | null): MembrePublic 
 // Colonnes STRICTEMENT nécessaires au trombinoscope (actif + tri + statut +
 // formule + photo). Évite un select("*") coûteux (nombreuses colonnes/URLs
 // inutiles) → réponse plus rapide. Partagé par la vue coach et l'export PDF.
+// [025] supplement_statut + paiement_a_verifier INDISPENSABLES : statutTrombi les
+// lit pour la règle la plus défavorable (supplément non réglé → orange/rouge) et
+// l'anomalie « à vérifier ». Sans eux, le coach voyait VERT un dossier au supplément
+// impayé (bug Amar). Même couleur que l'admin pour tous les cas.
 const COLS_TROMBI =
-  "id,nom,prenom,saison,statut_paiement,mode_paiement,nb_echeances,echeances_payees,annule_at,package,option_prepa_physique,type_adherent,photo_url,fiche_signee_at";
+  "id,nom,prenom,saison,statut_paiement,mode_paiement,nb_echeances,echeances_payees,annule_at,package,option_prepa_physique,type_adherent,photo_url,fiche_signee_at,supplement_statut,paiement_a_verifier";
 
 // Actifs triés A→Z, filtrés par ids puis (à défaut) par saison. `ids` a la
 // priorité (∩ actifs = sécurité serveur). Source unique du filtrage serveur.

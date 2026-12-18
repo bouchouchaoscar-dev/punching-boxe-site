@@ -1,7 +1,8 @@
 import { renderToBuffer } from "@react-pdf/renderer";
 import { getSupabaseAdmin, exigerData } from "@/lib/supabase";
 import { estPaiementSolde, paiementIncoherent } from "@/lib/paiement";
-import { TARIFS } from "@/lib/pricing";
+import { TARIFS, type FormuleCle } from "@/lib/pricing";
+import { libelleSupplement } from "@/lib/changement-formule";
 import {
   FactureDoc,
   type FactureData,
@@ -147,7 +148,7 @@ export async function construireFacturePdf(
   try {
     const { data: chs } = await supabase
       .from("changements_formule")
-      .select("id, nouvelle_formule, montant_cents, mode_reglement, paiement_id, created_at")
+      .select("id, ancienne_formule, nouvelle_formule, montant_cents, mode_reglement, paiement_id, created_at")
       .eq("dossier_id", adherentId)
       .eq("statut", "actif");
     // Suppléments SÉPARÉS (cas b) : mode de règlement propre (a_regler/especes/carte).
@@ -176,9 +177,8 @@ export async function construireFacturePdf(
     };
     let supEncaisse = 0;
     supplements = chRows.map((c) => {
-      const dateStr = c.created_at ? new Intl.DateTimeFormat("fr-FR").format(new Date(c.created_at as string)) : "";
-      const estPrepa = String(c.nouvelle_formule ?? "").includes("prepa");
-      const label = estPrepa ? `Option préparation physique, ajoutée le ${dateStr}` : `Changement de formule, le ${dateStr}`;
+      // Libellé DÉRIVÉ de la différence de disciplines (jamais écrit à la main).
+      const label = `Supplément — ${libelleSupplement((c.ancienne_formule ?? "") as FormuleCle, (c.nouvelle_formule ?? "") as FormuleCle)}`;
       const duCents = Math.round(Number(c.montant_cents || 0));
       const encCents = Math.min(duCents, encaisseCents(c.id as string, (c.paiement_id as string | null) ?? null));
       supEncaisse += encCents / 100;

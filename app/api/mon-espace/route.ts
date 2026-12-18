@@ -7,7 +7,7 @@ import {
 } from "@/lib/supabase";
 import { sendAdminDocReplaced } from "@/lib/email";
 import { signerDocsAdherents } from "@/lib/storage-url";
-import { chargerSupplementsParDossier } from "@/lib/changement-formule-server";
+import { chargerSupplementsParDossier, chargerSupplementsTotalParDossier } from "@/lib/changement-formule-server";
 import { chargerEncaisseEspecesParDossier } from "@/lib/payments";
 import { evaluerDossier } from "@/lib/dossier";
 import { getAuthUser } from "@/lib/auth-server";
@@ -82,9 +82,12 @@ export async function GET(request: Request) {
   // bouton « Régler le supplément » dans l'espace). Tolérant (table 018 absente).
   try {
     const sup = await chargerSupplementsParDossier(supabase, ids);
+    const supTotal = await chargerSupplementsTotalParDossier(supabase, ids);
     for (const a of adherents as Record<string, unknown>[]) {
       const s = sup.get(a.id as string);
       if (s) a.supplement = s;
+      // [025] Total des suppléments actifs (payés inclus) → total réel affiché.
+      a.supplements_total = supTotal.get(a.id as string) ?? 0;
     }
   } catch {
     /* rien */

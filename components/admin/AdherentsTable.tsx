@@ -34,6 +34,11 @@ import {
 } from "@/lib/recherche-adherent";
 import type { Adherent } from "@/lib/types";
 
+// [025] Total RÉEL affiché = cotisation (montant_total) + suppléments de changement
+// de formule actifs − remboursements. Source unique du total en liste (dérivé).
+const totalReelAdherent = (a: Adherent) =>
+  Math.round(((a.montant_total || 0) + (a.supplements_total || 0) - (a.montant_rembourse || 0)) * 100) / 100;
+
 export function AdherentsTable() {
   const { adherents, loading, error, refresh } = useSaisonAdmin();
   // Re-synchronise à l'affichage de la liste : en revenant d'une fiche, le badge
@@ -150,7 +155,7 @@ export function AdherentsTable() {
       formuleLabel(a.package, a.option_prepa_physique),
       a.statut_paiement,
       a.mode_paiement ?? "",
-      String(a.montant_total),
+      String(totalReelAdherent(a)),
       ...(OPTION_SUPPLEMENTAIRE.actif
         ? [a.option_prepa_physique ? "oui" : "non"]
         : []),
@@ -397,7 +402,7 @@ function Row({
         </div>
       </td>
       <td className="px-2 py-3 text-center font-display font-bold tabular-nums text-ink">
-        {euro(a.montant_total)}
+        {euro(totalReelAdherent(a))}
       </td>
       <td className="px-2 py-3 text-center font-display font-bold tabular-nums text-green-600">
         {euro(encaisse)}
