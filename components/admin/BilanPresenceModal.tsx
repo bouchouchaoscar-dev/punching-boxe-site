@@ -130,7 +130,7 @@ export function BilanPresenceModal({ cible, coach, onClose, onVoirFiche }: {
               <Chiffre label="Séances" value={String(bilan.total)} accent />
               <Chiffre label="Semaines venues" value={String(bilan.nbSemainesAvecVenue)} />
               <Chiffre label="Dernière venue" value={bilan.derniereVenue ? new Intl.DateTimeFormat("fr-FR").format(new Date(bilan.derniereVenue)) : "—"} />
-              <Chiffre label="Moyenne / sem." value={String(bilan.moyenneParSemaine)} />
+              <Chiffre label="Moyenne / sem." value={String(bilan.moyenneParSemaine)} hint={`sur ${bilan.nbSemainesReference} sem. d'ouverture`} />
             </div>
 
             {/* Graphique */}
@@ -203,11 +203,12 @@ export function BilanPresenceModal({ cible, coach, onClose, onVoirFiche }: {
   );
 }
 
-function Chiffre({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
+function Chiffre({ label, value, accent, hint }: { label: string; value: string; accent?: boolean; hint?: string }) {
   return (
     <div className={`rounded-xl border p-3 text-center ${accent ? "border-transparent bg-ink text-white" : "border-line bg-paper-2"}`}>
       <p className={`text-[0.6rem] font-bold uppercase tracking-wide ${accent ? "text-white/60" : "text-smoke"}`}>{label}</p>
       <p className={`font-display mt-1 text-xl font-black ${accent ? "text-white" : "text-ink"}`}>{value}</p>
+      {hint ? <p className={`mt-0.5 text-[0.6rem] leading-tight ${accent ? "text-white/60" : "text-smoke"}`}>{hint}</p> : null}
     </div>
   );
 }

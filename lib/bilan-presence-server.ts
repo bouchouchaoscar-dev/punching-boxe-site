@@ -11,7 +11,7 @@ import { normaliserRecherche } from "./recherche-adherent";
 import { estMineur, formuleLabel, type PackageType } from "./pricing";
 import {
   toISODate, lundiDeLaSemaine, plageHoraire, disciplineLabel, publicLabel,
-  adherentDansDiscipline,
+  adherentDansDiscipline, type PeriodeFermeture,
 } from "./planning";
 import type { SeancePresence } from "./bilan-presence";
 
@@ -54,6 +54,15 @@ export async function chercherCandidats(
     ? await Promise.all(liste.map((c) => (c.photo_url ? photoDataUri(c.photo_url) : Promise.resolve(null))))
     : await signerUrls(liste.map((c) => c.photo_url));
   return liste.map((c, i) => ({ kind: c.kind, id: c.id, prenom: c.prenom, nom: c.nom, type: c.type, essai: c.essai, photo: photos[i] ?? null }));
+}
+
+// Périodes de fermeture (vacances) : semaines entièrement fermées exclues du calcul
+// de la moyenne. exigerData (une erreur ne doit pas élargir à tort le dénominateur).
+export async function chargerFermetures(supabase: SupabaseClient): Promise<PeriodeFermeture[]> {
+  return (exigerData(
+    await supabase.from("periodes_fermeture").select("id, libelle, date_debut, date_fin"),
+    "bilan: périodes de fermeture",
+  ) ?? []) as PeriodeFermeture[];
 }
 
 type Cible = { dossierId?: string; essaiId?: string; from: string; to: string };
@@ -138,17 +147,17 @@ export async function construireSeances(
 
 export type EnteteBilan = { prenom: string; nom: string; formule: string; photo: string | null; type: string | null; essai: boolean; statut?: { couleur: "vert" | "orange" | "rouge"; label: string } | null };
 
-const CHAMPS_DOSSIER = "id, prenom, nom, photo_url, package, option_prepa_physique, type_adherent, statut_paiement, mode_paiement, nb_echeances, echeances_payees, engage_at, annule_at, paiement_a_verifier, supplement_statut";
+const CHAMPS_DOSSIER = "id, prenom, nom, photo_url, package, option_prepa_physique, type_adherent, statut_paiement, mode_paiement, nb_echeances, echeances_payees, engage_at, annule_at, paiement_a_verifier, supplement_statut, created_at";
 
 // En-tête du bilan. ADMIN : pastille statutTrombi + photo signée. COACH : aucun
 // statut de paiement, photo en data-URI ; jamais d'email/téléphone/date de naissance.
 export async function enteteBilan(
   supabase: SupabaseClient, cible: { dossierId?: string; essaiId?: string }, pourCoach: boolean,
-): Promise<{ ok: true; entete: EnteteBilan; formuleDossier: { package: string | null; option: boolean } | null } | { ok: false }> {
+): Promise<{ ok: true; entete: EnteteBilan; formuleDossier: { package: string | null; option: boolean } | null; dateInscription: string | null } | { ok: false }> {
   if (cible.essaiId) {
     const e = exigerData(await supabase.from("essais").select("prenom, nom").eq("id", cible.essaiId).maybeSingle(), "bilan: essai entête");
     if (!e) return { ok: false };
-    return { ok: true, entete: { prenom: String(e.prenom ?? ""), nom: String(e.nom ?? ""), formule: "Séance d'essai", photo: null, type: null, essai: true, statut: pourCoach ? undefined : null }, formuleDossier: null };
+    return { ok: true, entete: { prenom: String(e.prenom ?? ""), nom: String(e.nom ?? ""), formule: "Séance d'essai", photo: null, type: null, essai: true, statut: pourCoach ? undefined : null }, formuleDossier: null, dateInscription: null };
   }
   if (!cible.dossierId) return { ok: false };
   const a = exigerData(await supabase.from("adherents").select(CHAMPS_DOSSIER).eq("id", cible.dossierId).maybeSingle(), "bilan: dossier entête");
@@ -163,5 +172,6 @@ export async function enteteBilan(
     const st = statutTrombi(a as Parameters<typeof statutTrombi>[0]);
     entete.statut = { couleur: st.couleur, label: st.label };
   }
-  return { ok: true, entete, formuleDossier: { package: (a.package as string | null) ?? null, option: !!a.option_prepa_physique } };
+  const dateInscription = ((a.created_at as string | null) ?? "").slice(0, 10) || null;
+  return { ok: true, entete, formuleDossier: { package: (a.package as string | null) ?? null, option: !!a.option_prepa_physique }, dateInscription };
 }

@@ -4,7 +4,8 @@ import { hasRole } from "@/lib/admin-guard";
 import { presenceActif } from "@/lib/presence";
 import { saisonCourante } from "@/lib/saison";
 import { construireBilanPresence } from "@/lib/bilan-presence";
-import { chargerPresencesPersonne, construireSeances, enteteBilan } from "@/lib/bilan-presence-server";
+import { chargerPresencesPersonne, construireSeances, enteteBilan, chargerFermetures } from "@/lib/bilan-presence-server";
+import { toISODate } from "@/lib/planning";
 
 export const runtime = "nodejs";
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -36,7 +37,10 @@ export async function GET(request: Request) {
 
   const presences = await chargerPresencesPersonne(supabase, { dossierId, essaiId, from, to });
   const seances = await construireSeances(supabase, presences, tete.formuleDossier);
-  const bilan = construireBilanPresence(seances, { debut: from, fin: to });
+  const fermetures = await chargerFermetures(supabase);
+  const bilan = construireBilanPresence(seances, { debut: from, fin: to }, {
+    aujourdhui: toISODate(new Date()), fermetures, dateInscription: tete.dateInscription,
+  });
 
   return NextResponse.json({ entete: tete.entete, periode: { from, to }, bilan }, { headers: { "Cache-Control": "no-store" } });
 }

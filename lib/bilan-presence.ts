@@ -5,7 +5,7 @@
 // venue, dernière venue, moyenne/semaine, répartition par discipline, séries par
 // mois / par semaine, et la liste chronologique (plus récente d'abord).
 // ============================================================================
-import { toISODate, lundiDeLaSemaine } from "./planning";
+import { toISODate, lundiDeLaSemaine, semaineFermee, type PeriodeFermeture } from "./planning";
 
 export type SeancePresence = {
   date: string; // ISO (date de la séance)
@@ -25,11 +25,22 @@ export type BilanPresence = {
   total: number;
   nbSemainesAvecVenue: number;
   derniereVenue: string | null;
-  moyenneParSemaine: number; // sur la période (1 décimale)
+  moyenneParSemaine: number; // séances / semaines d'ouverture ÉCOULÉES (1 décimale)
+  nbSemainesReference: number; // dénominateur de la moyenne (« sur N semaines d'ouverture »)
   parDiscipline: { label: string; n: number }[];
   parMois: { cle: string; label: string; n: number }[];
   parSemaine: { cle: string; label: string; n: number }[];
   seances: SeancePresence[]; // triées date décroissante
+};
+
+// Contexte pour borner le calcul au temps réellement ÉCOULÉ et OUVERT :
+// - aujourdhui : fin de période plafonnée à cette date (défaut : aujourd'hui) ;
+// - fermetures : semaines ENTIÈREMENT fermées (periodes_fermeture) exclues ;
+// - dateInscription : départ = plus ancienne entre 1ʳᵉ venue et inscription.
+export type OptionsBilan = {
+  aujourdhui?: string;
+  fermetures?: PeriodeFermeture[];
+  dateInscription?: string | null;
 };
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -70,6 +81,7 @@ const labelSemaine = (lundiISO: string) => {
 export function construireBilanPresence(
   seances: SeancePresence[],
   periode: { debut: string; fin: string },
+  options: OptionsBilan = {},
 ): BilanPresence {
   const tri = [...seances].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // décroissant
   const total = tri.length;
@@ -78,8 +90,20 @@ export function construireBilanPresence(
   const nbSemainesAvecVenue = semaines.size;
   const derniereVenue = tri[0]?.date ?? null;
 
-  const nbSemainesPeriode = Math.max(1, lundisEntre(periode.debut, periode.fin).length);
-  const moyenneParSemaine = r1(total / nbSemainesPeriode);
+  // Fin effective : plafonnée à aujourd'hui (on ne compte pas les semaines futures).
+  const aujourdhui = options.aujourdhui ?? toISODate(new Date());
+  const finEffective = periode.fin < aujourdhui ? periode.fin : aujourdhui;
+  // Départ du calcul : plus ancienne entre 1ʳᵉ venue et inscription, jamais avant le
+  // début de période (si arrivée/inscription en cours de période → on part de là).
+  const premiereVenue = tri.length ? tri[tri.length - 1].date : null;
+  const candidats = [premiereVenue, options.dateInscription ?? null].filter((d): d is string => !!d);
+  const debutCandidat = candidats.length ? candidats.reduce((a, b) => (a < b ? a : b)) : periode.debut;
+  const debutCompte = debutCandidat > periode.debut ? debutCandidat : periode.debut;
+  // Dénominateur : semaines d'OUVERTURE écoulées (semaines entièrement fermées exclues).
+  const fermetures = options.fermetures ?? [];
+  const nbSemainesReference = lundisEntre(debutCompte, finEffective)
+    .filter((lundi) => !semaineFermee(lundi, fermetures)).length;
+  const moyenneParSemaine = r1(total / Math.max(1, nbSemainesReference));
 
   // Répartition par discipline (libellé), triée par fréquence décroissante.
   const disc = new Map<string, number>();
@@ -89,11 +113,12 @@ export function construireBilanPresence(
   // Séries par mois (toujours) et par semaine (périodes courtes), bornes de la période.
   const parMoisMap = new Map<string, number>();
   for (const s of tri) { const cle = s.date.slice(0, 7); parMoisMap.set(cle, (parMoisMap.get(cle) ?? 0) + 1); }
-  const parMois = moisEntre(periode.debut, periode.fin).map((cle) => ({ cle, label: labelMois(cle), n: parMoisMap.get(cle) ?? 0 }));
+  // Graphique borné à aujourd'hui : aucune barre pour les mois / semaines futurs.
+  const parMois = moisEntre(periode.debut, finEffective).map((cle) => ({ cle, label: labelMois(cle), n: parMoisMap.get(cle) ?? 0 }));
 
   const parSemMap = new Map<string, number>();
   for (const s of tri) { const cle = toISODate(lundiDeLaSemaine(new Date(`${s.date}T00:00:00`))); parSemMap.set(cle, (parSemMap.get(cle) ?? 0) + 1); }
-  const parSemaine = lundisEntre(periode.debut, periode.fin).map((cle) => ({ cle, label: labelSemaine(cle), n: parSemMap.get(cle) ?? 0 }));
+  const parSemaine = lundisEntre(periode.debut, finEffective).map((cle) => ({ cle, label: labelSemaine(cle), n: parSemMap.get(cle) ?? 0 }));
 
-  return { total, nbSemainesAvecVenue, derniereVenue, moyenneParSemaine, parDiscipline, parMois, parSemaine, seances: tri };
+  return { total, nbSemainesAvecVenue, derniereVenue, moyenneParSemaine, nbSemainesReference, parDiscipline, parMois, parSemaine, seances: tri };
 }
